@@ -3,7 +3,6 @@ from matplotlib import ticker
 from matplotlib.ticker import (AutoMinorLocator, AutoLocator)
 import matplotlib.patheffects as pe
 import numpy as np
-import cmcrameri.cm as cmc
 import torch
 
 plt.rcParams["font.family"] = "STIXGeneral"
@@ -17,9 +16,6 @@ def plot_best(images, wavs, image_models, best_sample, prior_handler,
               filter_names, contmaps, oversample=None,
               oversample_bl=None, oversample_radii=None):
     """ Plots the maximum likelihood model and resid."""
-
-    # Pass contmaps through images
-    images *= contmaps
 
     # Initiate plot
     fig = plt.figure()
@@ -46,26 +42,24 @@ def plot_best(images, wavs, image_models, best_sample, prior_handler,
         bgarr = np.broadcast_to(bgarr[:, None, None], model.shape)
 
     model += bgarr
-    resid = (images-model)*contmaps
+    resid = (images-model)
 
     # Set vmins
     vmins = [min([np.percentile(x.flatten(), q=0.1) for x in images]),
              min([np.percentile(x.flatten(), q=0.1) for x in images]),
              min([np.percentile(x.flatten(), q=0.1) for x in images]),
-             min(min([np.percentile(x.flatten(), q=1) for x in resid]),
-                 -max([-np.percentile(x.flatten(), q=99) for x in resid]))]
+             min([np.percentile(x.flatten(), q=1) for x in resid*contmaps])]
 
     # Set vmaxs
     vmaxs = [max([np.percentile(x.flatten(), q=99.9) for x in images]),
              max([np.percentile(x.flatten(), q=99.9) for x in images]),
              max([np.percentile(x.flatten(), q=99.9) for x in images]),
-             max(-min([np.percentile(x.flatten(), q=1) for x in resid]),
-                 max([-np.percentile(x.flatten(), q=99) for x in resid]))]
+             max([np.percentile(x.flatten(), q=99) for x in resid*contmaps])]
 
     # Loop over filters and plot
     for i in range(len(wavs)):
 
-        plotims = [images[i], model[i], resid[i], resid[i]]
+        plotims = [images[i], model[i], resid[i], (resid*contmaps)[i]]
 
         for j in range(4):
 
@@ -78,34 +72,39 @@ def plot_best(images, wavs, image_models, best_sample, prior_handler,
             if j == 0:
                 ax.text(0.95, 0.95, filter_names[i].upper(), fontsize=fs,
                         transform=ax.transAxes, ha='right', va='top',
-                        color='black', weight='bold',
-                        path_effects=[pe.withStroke(linewidth=1.0,
+                        color='black',
+                        path_effects=[pe.withStroke(linewidth=0.5,
                                                     foreground="white")])
 
             if i == 0:
                 if j == 0:
                     ax.text(0.05, 0.05, 'Data', fontsize=fs,
                             transform=ax.transAxes, ha='left', va='bottom',
-                            color='black', weight='bold',
-                            path_effects=[pe.withStroke(linewidth=1.0,
+                            color='black',
+                            path_effects=[pe.withStroke(linewidth=0.4,
                                                         foreground="white")])
                 if j == 1:
                     ax.text(0.05, 0.05, 'Model', fontsize=fs,
                             transform=ax.transAxes, ha='left', va='bottom',
-                            color='black', weight='bold',
-                            path_effects=[pe.withStroke(linewidth=1.0,
+                            color='black',
+                            path_effects=[pe.withStroke(linewidth=0.4,
                                                         foreground="white")])
                 if j == 2:
                     ax.text(0.05, 0.05, 'Residual', fontsize=fs,
                             transform=ax.transAxes, ha='left', va='bottom',
-                            color='black', weight='bold',
-                            path_effects=[pe.withStroke(linewidth=1.0,
+                            color='black',
+                            path_effects=[pe.withStroke(linewidth=0.4,
                                                         foreground="white")])
                 if j == 3:
-                    ax.text(0.05, 0.05, 'Zoom\nResidual', fontsize=fs,
+                    ax.text(0.05, 0.2, 'Zoom', fontsize=fs,
                             transform=ax.transAxes, ha='left', va='bottom',
-                            color='black', weight='bold',
-                            path_effects=[pe.withStroke(linewidth=1.0,
+                            color='black',
+                            path_effects=[pe.withStroke(linewidth=0.4,
+                                                        foreground="white")])
+                    ax.text(0.05, 0.05, 'Residual', fontsize=fs,
+                            transform=ax.transAxes, ha='left', va='bottom',
+                            color='black',
+                            path_effects=[pe.withStroke(linewidth=0.4,
                                                         foreground="white")])
 
     plt.subplots_adjust(hspace=0.03, wspace=0.03)
@@ -175,10 +174,7 @@ def plot_errors(images, wavs, mimical_prior, image_models, best_sample,
     ratio = (poissonerr/(poissonerr+rmserr))*100
 
     # Set vmins
-    vmins = [np.min(([x.min() for x in sigmaerr])),
-             np.min(([x.min() for x in sigmaerr])),
-             np.min(([x.min() for x in sigmaerr])),
-             0]
+    vmins = [0]*4
 
     # Set vmaxs
     vmaxs = [np.max(([x.max() for x in sigmaerr])),
@@ -227,36 +223,36 @@ def plot_errors(images, wavs, mimical_prior, image_models, best_sample,
             if j == 0:
                 ax.text(0.95, 0.95, filter_names[i].upper(), fontsize=fs,
                         transform=ax.transAxes, ha='right', va='top',
-                        color='black', weight='bold',
-                        path_effects=[pe.withStroke(linewidth=1.0,
+                        color='black',
+                        path_effects=[pe.withStroke(linewidth=0.5,
                                                     foreground="white")])
 
             if i == 0:
                 if j == 0:
                     ax.text(0.05, 0.05, 'RMS', fontsize=fs,
                             transform=ax.transAxes, ha='left', va='bottom',
-                            color='black', weight='bold',
-                            path_effects=[pe.withStroke(linewidth=1.0,
+                            color='black',
+                            path_effects=[pe.withStroke(linewidth=0.5,
                                                         foreground="white")])
                 if j == 1:
                     ax.text(0.05, 0.05, 'Poisson', fontsize=fs,
                             transform=ax.transAxes, ha='left', va='bottom',
-                            color='black', weight='bold',
-                            path_effects=[pe.withStroke(linewidth=1.0,
+                            color='black',
+                            path_effects=[pe.withStroke(linewidth=0.5,
                                                         foreground="white")])
 
                 if j == 2:
                     ax.text(0.05, 0.05, 'Total Sigma', fontsize=fs,
                             transform=ax.transAxes, ha='left', va='bottom',
-                            color='black', weight='bold',
-                            path_effects=[pe.withStroke(linewidth=1.0,
+                            color='black',
+                            path_effects=[pe.withStroke(linewidth=0.5,
                                                         foreground="white")])
 
                 if j == 3:
                     ax.text(0.05, 0.05, '%Poisson', fontsize=fs,
                             transform=ax.transAxes, ha='left', va='bottom',
-                            color='black', weight='bold',
-                            path_effects=[pe.withStroke(linewidth=1.0,
+                            color='black',
+                            path_effects=[pe.withStroke(linewidth=0.5,
                                                         foreground="white")])
 
     plt.subplots_adjust(hspace=0.03, wspace=0.03)

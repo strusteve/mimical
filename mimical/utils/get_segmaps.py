@@ -4,7 +4,6 @@ from astropy.io import fits
 import numpy as np
 from astropy.io import ascii
 import scipy
-import matplotlib.pyplot as plt
 
 dir_path = os.getcwd()
 install_dir = os.path.dirname(os.path.realpath(__file__))

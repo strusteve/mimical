@@ -49,6 +49,11 @@ class ImageModel(object):
         self.nsources = [i.params.shape[1] for i in submodels]
         self.submodels = submodels
 
+        # Cache image coord grid for efficiency
+        self.base_xgrid, self.base_ygrid = torch.meshgrid(self.x,
+                                                          self.y,
+                                                          indexing='xy')
+
         # Cache PSF coord grid for efficiency
         if psf is not None:
             self.psf = psf.to(self.dt).to(self.device)
@@ -63,17 +68,22 @@ class ImageModel(object):
             self.utilnum = torch.arange(self.psf.shape[0],
                                         device=self.device,
                                         dtype=self.dt)
+
+            H, W = self.base_xgrid.shape
+            ph, pw = self.psf.shape[-2:]
+
+            self.fft_shape = (H + ph - 1, W + pw - 1)
+
+            self.psf_fft = torch.fft.rfft2(
+                self.psf,
+                s=self.fft_shape)
+
         else:
             self.psf = psf
 
         self.oversample = oversample
         self.oversample_bl = oversample_bl
         self.oversample_radii = oversample_radii
-
-        # Cache image coord grid for efficiency
-        self.base_xgrid, self.base_ygrid = torch.meshgrid(self.x,
-                                                          self.y,
-                                                          indexing='xy')
 
         if rotmethod == 'interpolation':
             self.rotator = Rotator(device=self.device,
@@ -270,59 +280,91 @@ class ImageModel(object):
         return model_image
 
     def annuli_oversampling(self, model, oversample, oversample_radii):
-        """ Oversampling in annulii by the factors 'oversample'. """
+        """Oversample pixels using the maximum requirement across filters."""
 
-        # Make a centred coordinate grid
-        model_image = torch.zeros((model.params.shape[0],
-                                   *self.base_xgrid.shape),
-                                  device=self.device,
-                                  dtype=self.dt)
+        n_filters = model.params.shape[0]
 
-        # Calculate radius for each image using its own centroid
-        centred_base_xgrid = (self.base_xgrid[None, :, :] -
-                              self.submodels[0].x_0.reshape(-1, 1, 1))
-        centred_base_ygrid = (self.base_ygrid[None, :, :] -
-                              self.submodels[0].y_0.reshape(-1, 1, 1))
+        model_image = torch.zeros(
+            (n_filters, *self.base_xgrid.shape),
+            device=self.device,
+            dtype=self.dt)
 
-        r2 = centred_base_xgrid.square() + centred_base_ygrid.square()
+        # Calculate radial coordinates for each filter
+        centred_base_xgrid = (
+            self.base_xgrid[None, :, :]
+            - self.submodels[0].x_0.reshape(-1, 1, 1))
 
-        buckets = torch.tensor([r*r for r in oversample_radii],
-                               device=self.device, dtype=self.dt)
+        centred_base_ygrid = (
+            self.base_ygrid[None, :, :]
+            - self.submodels[0].y_0.reshape(-1, 1, 1))
 
-        bucketsamp = [*oversample, 1]
+        r2 = (centred_base_xgrid.square()
+              + centred_base_ygrid.square())
 
-        # Find required oversampling factor for each image/pixel
-        annulus = torch.bucketize(r2, buckets)
-        factors = torch.tensor(bucketsamp, device=self.device)
-        shared_factors = factors[annulus].max(dim=0).values
+        # Convert oversampling configurations to tensors
+        radii = torch.as_tensor(
+            oversample_radii,
+            device=self.device,
+            dtype=self.dt)
 
-        # Loop over oversampling radii
-        for n in sorted(set(bucketsamp)):
+        factors = torch.as_tensor(
+            oversample,
+            device=self.device,
+            dtype=torch.long)
+
+        # Support a common configuration across all filters
+        if radii.ndim == 1:
+            radii = radii.unsqueeze(0).expand(n_filters, -1)
+
+        if factors.ndim == 1:
+            factors = factors.unsqueeze(0).expand(n_filters, -1)
+
+        # Add the default oversampling factor outside the final annulus
+        factors = torch.cat([factors,
+                             torch.ones((n_filters, 1),
+                                        device=self.device,
+                                        dtype=torch.long)],
+                            dim=1)
+
+        # Determine the annulus of every pixel in every filter
+        annulus = torch.searchsorted(radii.square().contiguous(),
+                                     r2.reshape(n_filters, -1).contiguous())
+
+        # Retrieve the oversampling factor for every pixel
+        pixel_factors = torch.gather(factors,
+                                     dim=1,
+                                     index=annulus)
+
+        # Maximum requirement across filters
+        shared_factors = pixel_factors.max(dim=0).values
+        shared_factors = shared_factors.reshape(self.base_xgrid.shape)
+
+        # Evaluate pixels grouped by their required oversampling
+        for n in torch.unique(shared_factors).tolist():
+
             curr_mask = shared_factors == n
 
-            # If oversample is 1, skip.
             if n == 1:
-                # Evaluate over sub-pixel grid
+
                 xgrid = self.base_xgrid[curr_mask].unsqueeze(-1)
                 ygrid = self.base_ygrid[curr_mask].unsqueeze(-1)
-                xgrid = xgrid.unsqueeze(0).expand(model.params.shape[0],
-                                                  -1, -1)
-                ygrid = ygrid.unsqueeze(0).expand(model.params.shape[0],
-                                                  -1, -1)
+
+                xgrid = xgrid.unsqueeze(0).expand(n_filters, -1, -1)
+                ygrid = ygrid.unsqueeze(0).expand(n_filters, -1, -1)
+
                 evaluation = model.evaluate(xgrid, ygrid).squeeze(-1)
 
             else:
-                # Evaluate the oversampling pixel coord 'shift',
-                # aka for an oversample factor of 4, this will be
-                # [-0.375 -0.125  0.125  0.375]
-                oversample_shift = ((torch.arange(n,
-                                                  device=self.device,
-                                                  dtype=self.dt)
-                                    - (n - 1) / 2) / n)
 
-                shift_x, shift_y = torch.meshgrid(oversample_shift,
-                                                  oversample_shift,
-                                                  indexing="xy",)
+                oversample_shift = (torch.arange(n,
+                                                 device=self.device,
+                                                 dtype=self.dt) -
+                                    (n - 1) / 2) / n
+
+                shift_x, shift_y = torch.meshgrid(
+                    oversample_shift,
+                    oversample_shift,
+                    indexing="xy")
 
                 xgrid = self.base_xgrid[curr_mask]
                 ygrid = self.base_ygrid[curr_mask]
@@ -333,21 +375,9 @@ class ImageModel(object):
                 xgrid = xgrid.reshape(xgrid.shape[0], -1)
                 ygrid = ygrid.reshape(ygrid.shape[0], -1)
 
-                xgrid = xgrid.unsqueeze(0).expand(model.params.shape[0],
-                                                  -1, -1)
-                ygrid = ygrid.unsqueeze(0).expand(model.params.shape[0],
-                                                  -1, -1)
+                xgrid = xgrid.unsqueeze(0).expand(n_filters, -1, -1)
+                ygrid = ygrid.unsqueeze(0).expand(n_filters, -1, -1)
 
-                '''
-                # Plot the sub-pixel coord grid
-                plt.scatter(oversampled_xgrid, oversampled_ygrid, marker='+')
-                for k in range(len(self.x)):
-                    plt.axvline(k+0.5,0,1, color='black', lw=1)
-                    plt.axhline(k+0.5,0,1, color='black', lw=1)
-                plt.show()
-                '''
-
-                # Evaluate over sub-pixel grid
                 evaluation = model.evaluate(xgrid, ygrid)
                 evaluation = evaluation.mean(dim=2)
 
@@ -357,20 +387,26 @@ class ImageModel(object):
 
     def PSFconvolve(self, model_image, psf):
 
-        # Pad to avoid wrapping around image edges
         H, W = model_image.shape[-2:]
         ph, pw = psf.shape[-2:]
+
         fft_shape = (H + ph - 1, W + pw - 1)
 
-        # Fourier transform both the image and PSF
+        # Fourier transform model
         img_fft = torch.fft.rfft2(model_image, s=fft_shape)
-        # Don't shift the PSF origin, just crop the result
-        psf_fft = torch.fft.rfft2(psf, s=fft_shape)
 
-        # Convolve and inverse fourier transform
-        conv_im = torch.fft.irfft2(img_fft * psf_fft, s=fft_shape)
+        # Reuse cached transform for the unrotated PSF
+        if psf is self.psf and fft_shape == self.fft_shape:
+            psf_fft = self.psf_fft
+        else:
+            psf_fft = torch.fft.rfft2(psf, s=fft_shape)
 
-        # Crop the shifted image
+        # Convolve and inverse Fourier transform
+        conv_im = torch.fft.irfft2(
+            img_fft * psf_fft,
+            s=fft_shape
+        )
+
         return conv_im[...,
                        ph//2:ph//2+H,
                        pw//2:pw//2+W]
