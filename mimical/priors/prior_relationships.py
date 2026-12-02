@@ -1,5 +1,4 @@
 import numpy as np
-import time
 
 
 def polynomial(unit_cube, param_prior_dist, poly_order, wavs):

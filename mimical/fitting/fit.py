@@ -12,6 +12,7 @@ from copy import deepcopy
 from astropy.table import Table
 from astropy.io import fits
 import subprocess
+from scipy.special import logsumexp
 
 from ..priors.prior_handler import priorHandler
 from ..plotting import plotting
@@ -224,9 +225,13 @@ class fit(object):
         cpfarr = reverted[:, n + 3]
         widths = reverted[:, n + 4]
 
-        # Override sampled parameters only for non-callable priors
+        # Override sampled parameters with spatial maps
         def prepare_array(value, original):
-            arr = np.asarray(original if callable(value) else value)
+
+            if isinstance(value, (np.ndarray, list)):
+                arr = np.asarray(value)
+            else:
+                arr = np.asarray(original)
 
             if arr.ndim == 1:
                 arr = arr[:, None, None]
@@ -252,19 +257,24 @@ class fit(object):
                                                       oversample_radii=autorad)
 
         # Discretize model to grid
-        model = self.image_models.render()
-        model = model.cpu().to(dtype=torch.get_default_dtype()).numpy()
+        source_model = self.image_models.render()
+        source_model = source_model.cpu()
+        source_model = source_model.to(dtype=torch.get_default_dtype()).numpy()
 
         # Add the sky background
-        model += bgarr
+        model = source_model + bgarr
 
-        # If the model has NaNs, set to zero and blow up errors.
-        if np.isnan(np.sum(model)):
-            raise Exception('Generated model is not finite.')
+        if not np.all(np.isfinite(model)):
+            return 'void', 'void', 'void'
 
-        # Calculate the error by the quadrature sum of rms and poisson errors
-        else:
-            sigma = np.sqrt(rmsarr**2 + np.abs(model) / cpfarr)
+        if np.any(~np.isfinite(cpfarr)) or np.any(cpfarr <= 0):
+            return 'void', 'void', 'void'
+
+        if np.any(~np.isfinite(rmsarr)) or np.any(rmsarr < 0):
+            return 'void', 'void', 'void'
+
+        sigma = np.sqrt(
+            rmsarr**2 + np.maximum(source_model, 0.0) / cpfarr)
 
         # Calculate the filter specific likelihood and add to total
         residuals = (self.images - model)
@@ -277,7 +287,7 @@ class fit(object):
 
         residuals, sigma, widths = self.get_residuals(param_vec)
         if isinstance(residuals, str):
-            return -1e99
+            return -np.inf
 
         total_like = 0.0
 
@@ -287,7 +297,10 @@ class fit(object):
             r = residuals[i]
             sig = sigma[i]
             w = widths[i]
-            if not np.isfinite(w):
+
+            if not np.all(np.isfinite(r)):
+                return -np.inf
+            if not np.isfinite(w) or w <= 0:
                 return -np.inf
 
             # Combined correlated noise standard deviation
@@ -326,17 +339,20 @@ class fit(object):
             # Term 1: quadratic form
             quadratic = np.sum(V**2)
 
+            # Identify unmasked pixels
+            mask = self.contmaps[i] != 0
+
             # Term 2: log determinant
             if ny == nx:
-                logdet = (2.0 * np.sum(np.log(sig))
+                logdet = (2.0 * np.sum(np.log(sig[mask]))
                           + 4.0 * nx * np.sum(np.log(np.diag(Lx))))
             else:
-                logdet = (2.0 * np.sum(np.log(sig))
+                logdet = (2.0 * np.sum(np.log(sig[mask]))
                           + 2.0 * nx * np.sum(np.log(np.diag(Ly)))
                           + 2.0 * ny * np.sum(np.log(np.diag(Lx))))
 
             # Term 3: Gaussian normalisation
-            N = r.size
+            N = np.count_nonzero(mask)
             norm = N * np.log(2.0 * np.pi)
 
             total_like += -0.5 * (quadratic + logdet + norm)
@@ -345,9 +361,10 @@ class fit(object):
 
     def run(self, n_live=1000, pool=None, oversample=None,
             oversample_bl=None, oversample_radii=None,
-            gpu_acceleration=False, verbose_sampler=True,
+            model_device=torch.device('cpu'), verbose_sampler=True,
             timeout=np.inf, rotmethod='interpolation',
-            corrkernel=Kernels.triang, auto_nref=10000):
+            corrkernel=Kernels.triang, auto_nref=10000,
+            auto_tol=0.001, dt=torch.float32):
         """ Run the sampler and save results.
 
         Parameters
@@ -381,18 +398,6 @@ class fit(object):
         self.oversample = oversample
         self.oversample_bl = oversample_bl
         self.oversample_radii = oversample_radii
-        if gpu_acceleration:
-            curr_accel = torch.accelerator.current_accelerator()
-            is_avail = torch.accelerator.is_available()
-            if is_avail:
-                print(f"Successfully found GPU at '{curr_accel}'.")
-                self.accel = curr_accel
-            else:
-                print(f"Failed to find GPU, using CPU instead.")
-                self.accel = torch.device('cpu')
-        else:
-            self.accel = torch.device('cpu')
-
         self.corrkernel = corrkernel
 
         # Define dummy models in each filter which are updated during sampling
@@ -409,8 +414,8 @@ class fit(object):
                                        oversample_bl=self.oversample_bl,
                                        oversample_radii=self.oversample_radii,
                                        rotmethod=rotmethod,
-                                       device=self.accel,
-                                       dt=torch.float32)
+                                       device=model_device,
+                                       dt=dt)
 
         # Load automatic oversampling table if auto
         if isinstance(self.oversample, str):
@@ -418,26 +423,27 @@ class fit(object):
 
                 if not os.path.isfile(tabledir +
                                       f'/automatic_oversampling_'
-                                      f'{auto_nref}.fits'):
-                    make_oversampling_table(ImageModel, Sersic, nref=auto_nref)
+                                      f'{auto_nref}_{auto_tol}.fits'):
+                    make_oversampling_table(ImageModel, Sersic,
+                                            nref=auto_nref, tol=auto_tol)
 
                 r_tab1 = Table.read(tabledir +
                                     f'/automatic_oversampling_'
-                                    f'{auto_nref}.fits',
+                                    f'{auto_nref}_{auto_tol}.fits',
                                     hdu="RADII_1")
                 r_tab1_data = np.column_stack([r_tab1[col]
                                                for col in r_tab1.colnames
                                                if col != "Reff\\n"])
                 r_tab2 = Table.read(tabledir +
                                     f'/automatic_oversampling_'
-                                    f'{auto_nref}.fits',
+                                    f'{auto_nref}_{auto_tol}.fits',
                                     hdu="RADII_2")
                 r_tab2_data = np.column_stack([r_tab2[col]
                                                for col in r_tab2.colnames
                                                if col != "Reff\\n"])
                 r_tab3 = Table.read(tabledir +
                                     f'/automatic_oversampling_'
-                                    f'{auto_nref}.fits',
+                                    f'{auto_nref}_{auto_tol}.fits',
                                     hdu="RADII_3")
                 r_tab3_data = np.column_stack([r_tab3[col]
                                                for col in r_tab3.colnames
@@ -445,21 +451,21 @@ class fit(object):
 
                 n_tab1 = Table.read(tabledir +
                                     f'/automatic_oversampling_'
-                                    f'{auto_nref}.fits',
+                                    f'{auto_nref}_{auto_tol}.fits',
                                     hdu="FACTOR_1")
                 n_tab1_data = np.column_stack([n_tab1[col]
                                                for col in n_tab1.colnames
                                                if col != "Reff\\n"])
                 n_tab2 = Table.read(tabledir +
                                     f'/automatic_oversampling_'
-                                    f'{auto_nref}.fits',
+                                    f'{auto_nref}_{auto_tol}.fits',
                                     hdu="FACTOR_2")
                 n_tab2_data = np.column_stack([n_tab2[col]
                                                for col in n_tab2.colnames
                                                if col != "Reff\\n"])
                 n_tab3 = Table.read(tabledir +
                                     f'/automatic_oversampling_'
-                                    f'{auto_nref}.fits',
+                                    f'{auto_nref}_{auto_tol}.fits',
                                     hdu="FACTOR_3")
                 n_tab3_data = np.column_stack([n_tab3[col]
                                                for col in n_tab3.colnames
@@ -487,58 +493,83 @@ class fit(object):
                                                  n_tab3_data,
                                                  method='linear')
 
-        # Check if a posterior already exists for the object being fitted
-        if os.path.isfile(dir_path+f'/mimical_output/posteriors{self.runtag}'
-                          f'/{self.id}.fits'):
-            posterior = Table.read(dir_path+f'/mimical_output/posteriors'
-                                   f'{self.runtag}/{self.id}.fits')
+        # Define posterior output path
+        posterior_path = (dir_path + f'/mimical_output/'
+                          f'posteriors{self.runtag}/{self.id}.fits')
+
+        # Check if a posterior already exists
+        if os.path.isfile(posterior_path):
+
+            posterior = Table.read(posterior_path)
+
             print(f"Loading existing posterior for object {self.id} at "
-                  + dir_path +
-                  f'/mimical_output/posteriors{self.runtag}/{self.id}.fits')
-            posterior = np.column_stack([posterior[col] for
-                                         col in posterior.colnames])
-            self.samples = posterior[:, :-2]
-            self.log_l = posterior[:, -2]
-            self.success = bool(posterior[:, -1][0])
+                  f"{posterior_path}")
+
+            self.raw_points = np.column_stack([
+                posterior[key] for key in self.sampler_prior_keys])
+
+            self.raw_log_l = np.asarray(posterior['logL'])
+            self.raw_log_w = np.asarray(posterior['logW'])
+            self.success = bool(posterior.meta['SUCCESS'])
 
         else:
+
             # Set the sampler prior
-            sampler = Sampler(self.phandler.sampler_prior, self.lnlike,
-                              n_live=n_live, pool=pool,
+            sampler = Sampler(self.phandler.sampler_prior,
+                              self.lnlike,
+                              n_live=n_live,
+                              pool=pool,
                               n_dim=self.phandler.ndim)
+
             t0 = time.time()
+
             self.success = sampler.run(verbose=verbose_sampler,
                                        timeout=timeout * 60)
-            sampling_time = (time.time()-t0)/60
+
+            sampling_time = (time.time() - t0) / 60
+
             print(f"Sampling time for object {self.id} (minutes):"
                   f" {sampling_time}")
 
-            raw_points, raw_log_w, raw_log_l = sampler.posterior()
-            n_post = 10000
-            indices = np.random.choice(raw_points.shape[0],
-                                       size=n_post, p=np.exp(raw_log_w))
-            self.samples = raw_points[indices]
-            self.log_l = raw_log_l[indices]
+            # Retrieve the complete weighted posterior
+            (self.raw_points,
+             self.raw_log_w,
+             self.raw_log_l) = sampler.posterior()
 
-            # Save the sampled points and corresponding log-weights
-            posterior = np.c_[self.samples, self.log_l,
-                              [int(self.success)]*len(self.log_l)]
-            df = pd.DataFrame(posterior,
-                              columns=[*self.sampler_prior_keys,
-                                       'logL', 'success'])
-            Table.from_pandas(df).write(dir_path + f'/mimical_output/'
-                                        f'posteriors{self.runtag}/'
-                                        f'{self.id}.fits',
-                                        overwrite=True)
+            # Save the complete weighted posterior
+            posterior = Table(self.raw_points,
+                              names=list(self.sampler_prior_keys))
 
-        self.maxL_sample = self.samples[np.argmax(self.log_l)]
+            posterior['logL'] = self.raw_log_l
+            posterior['logW'] = self.raw_log_w
+            posterior.meta['SUCCESS'] = bool(self.success)
+
+            posterior.write(posterior_path, overwrite=True)
+
+        # Normalise posterior weights
+        self.weights = np.exp(
+            self.raw_log_w - logsumexp(self.raw_log_w))
+
+        # Identify maximum-likelihood sample before resampling
+        self.maxL_sample = self.raw_points[np.argmax(self.raw_log_l)]
+
+        # Generate equally weighted posterior for downstream methods
+        n_post = 10000
+
+        indices = np.random.choice(self.raw_points.shape[0],
+                                   size=n_post,
+                                   replace=True,
+                                   p=self.weights)
+
+        self.samples = self.raw_points[indices]
+        self.log_l = self.raw_log_l[indices]
 
     def calc_chisq(self, param_vec):
         """ Calculates the Chisq value for the given parameter vector. """
 
         residuals, sigma, widths = self.get_residuals(param_vec)
         if isinstance(residuals, str):
-            return -99., -99.
+            return np.nan, np.nan
 
         total_chisq = 0.0
 
@@ -548,13 +579,14 @@ class fit(object):
             r = residuals[i]
             sig = sigma[i]
             w = widths[i]
-            if not np.isfinite(w):
-                return -np.inf
+            if not np.isfinite(w) or w <= 0:
+                return np.nan, np.nan
 
-            # Combined correlated noise standard deviation
-            S = sig
-            if np.any(S <= 0) or not np.all(np.isfinite(S)):
-                return -np.inf
+            if np.any(sig <= 0) or not np.all(np.isfinite(sig)):
+                return np.nan, np.nan
+
+            if not np.all(np.isfinite(r)):
+                return np.nan, np.nan
 
             # One-dimensional triangular correlation matrices
             ny, nx = r.shape
@@ -579,7 +611,7 @@ class fit(object):
                 Ly = cholesky(Ry, lower=True, check_finite=False)
 
             # Standardise residuals
-            U = r / S
+            U = r / sig
 
             # Whiten along both axes
             V = solve_triangular(Ly, U, lower=True, check_finite=False)
@@ -590,19 +622,19 @@ class fit(object):
 
             total_chisq += quadratic
 
-        return total_chisq, len(residuals.ravel())
+        return total_chisq, np.count_nonzero(self.contmaps)
 
     def automatic_oversampling(self):
-        """ Function to determine bets oversampling properties
-        for Sersic fits. """
+        """Determine oversampling requirements for each filter."""
 
         if not isinstance(self.submodels[0], Sersic):
-            raise Exception("To use automatic oversampling,"
-                            " the primary source should be a"
-                            "a Sersic profile.")
+            raise ValueError(
+                "Automatic oversampling requires a primary Sérsic profile."
+            )
 
         r_eff = self.submodels[0].r_eff.cpu()
         n = self.submodels[0].n.cpu()
+
         coords = np.array((r_eff, n)).T
 
         radii_1 = self.radii_interpolator_1(coords)
@@ -613,16 +645,13 @@ class fit(object):
         factor_2 = self.factor_interpolator_2(coords)
         factor_3 = self.factor_interpolator_3(coords)
 
-        # Stack automatic oversampling for each image
+        # Retain individual configurations for each filter
         radii = np.vstack([radii_1, radii_2, radii_3]).T
-        factors = np.round(np.vstack([factor_1, factor_2, factor_3]).T)
+        factors = np.ceil(np.vstack([factor_1,
+                                     factor_2,
+                                     factor_3]).T).astype(int)
 
-        # Find image with larget oversampling needs, set globally
-        argmax = np.argmax(np.sum(factors, axis=1))
-        autosamp = factors[argmax].astype(int).tolist()
-        autorad = radii[argmax].astype(float).tolist()
-
-        return autosamp, autorad
+        return factors.tolist(), radii.tolist()
 
     def save_output(self, save_catalogue=True,
                     save_model=True, save_plots=True):
@@ -674,43 +703,49 @@ class fit(object):
         dic['success'] = self.success
         df2 = pd.DataFrame(dic)
 
-        # If not part of a catalogue fit, save individual
-        if self.runtag == '':
-            df1.to_csv(dir_path+f'/mimical_output/cats/{self.id}.csv',
-                       index=False)
-            if len(self.wavs) > 1:
-                df2.to_csv(dir_path+'/mimical_output/cats/'
-                           f'{self.id}_perfilter.csv', index=False)
+        # Define catalogue output directory
+        cat_dir = os.path.join(dir_path, 'mimical_output', 'cats')
+        os.makedirs(cat_dir, exist_ok=True)
 
-        # If part of a catalogue fit, append to it.
+        # If not part of a catalogue fit, save individual results
+        if self.runtag == '':
+
+            df1.to_csv(os.path.join(cat_dir, f'{self.id}.csv'),
+                       index=False)
+
+            if len(self.wavs) > 1:
+                df2.to_csv(os.path.join(cat_dir, f'{self.id}_perfilter.csv'),
+                           index=False)
+
+        # If part of a catalogue fit, update or append results
         else:
-            if not os.path.isfile(dir_path + f'/mimical_output/' +
-                                  f'cats{self.runtag}{self.rank}.csv'):
-                df1.to_csv(dir_path+f'/mimical_output/cats{self.runtag}'
-                           f'{self.rank}.csv', index=False)
-                if len(self.wavs) > 1:
-                    df2.to_csv(dir_path+f'/mimical_output/cats{self.runtag}'
-                               f'{self.rank}_perfilter.csv', index=False)
-            else:
-                ridden1 = pd.read_csv(dir_path+f'/mimical_output/' +
-                                      f'cats/{self.runtag}{self.rank}.csv')
-                if len(self.wavs) > 1:
-                    ridden2 = pd.read_csv(dir_path+f'/mimical_output/'
-                                          f'cats/{self.runtag}'
-                                          f'{self.rank}_perfilter.csv')
-                ridden1.index = ridden1['id'].values.astype('str')
-                if self.id not in ridden1.index.values:
-                    ridden1.loc[self.id] = df1.values[0]
-                    if len(self.wavs) > 1:
-                        ridden2.loc[self.id] = df2.values[0]
-                    ridden1.to_csv(dir_path+f'/mimical_output/' +
-                                   f'cats/{self.runtag}{self.rank}.csv',
-                                   index=False)
-                    if len(self.wavs) > 1:
-                        ridden2.to_csv(dir_path+f'/mimical_output/'
-                                       f'cats/{self.runtag}'
-                                       f'{self.rank}_perfilter.csv',
-                                       index=False)
+
+            def update_catalogue(df, path):
+                """Create or update a catalogue using unique object IDs."""
+
+                df = df.copy()
+                df['id'] = df['id'].astype(str)
+
+                if os.path.isfile(path):
+                    existing = pd.read_csv(path, dtype={'id': str})
+
+                    # Remove existing entries for the current object
+                    existing = existing[~existing['id'].isin(df['id'])]
+
+                    # Append updated measurements
+                    df = pd.concat([existing, df], ignore_index=True)
+
+                df.to_csv(path, index=False)
+
+            # Define catalogue filenames
+            basename = f'{self.runtag}{self.rank}'.lstrip('/')
+
+            update_catalogue(df1, os.path.join(cat_dir, f'{basename}.csv'))
+
+            if len(self.wavs) > 1:
+                update_catalogue(df2,
+                                 os.path.join(cat_dir,
+                                              f'{basename}_perfilter.csv'))
 
     def save_model(self):
 
@@ -732,7 +767,8 @@ class fit(object):
         for i in range(len(self.wavs)):
             hdu = fits.PrimaryHDU(best_models[i])
             hdu.writeto(dir_path+f'/mimical_output/models{self.runtag}/'
-                        f'{self.id}_best_model.fits', overwrite=True)
+                        f'{self.id}_{self.filter_names[i]}_best_model.fits',
+                        overwrite=True)
 
     def save_plots(self):
 

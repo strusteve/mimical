@@ -5,6 +5,7 @@ try:
     rank = comm.Get_rank()
     size = comm.Get_size()
 except ImportError:
+    print('Unable to import mpi4py, defaulting to single core.')
     rank = 0
     size = 1
 

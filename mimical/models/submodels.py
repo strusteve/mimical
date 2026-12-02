@@ -73,6 +73,7 @@ class Sersic(object):
                  torch.exp(-self.bn[:, None, None] *
                            (torch.pow(r2, 0.5 *
                                       self.inv_n[:, None, None]) - 1)))
+
         return final
 
 
@@ -100,6 +101,7 @@ class Point(object):
         dx = (x - self.x_0[:, None, None]).square()
         dy = (y - self.y_0[:, None, None]).square()
 
-        final = ((dx < 0.25) & (dy < 0.25))*self.flux_dens
+        final = (((dx < 0.25) & (dy < 0.25)) *
+                 self.flux_dens[:, None, None])
 
         return final

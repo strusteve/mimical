@@ -13,7 +13,7 @@ install_dir = os.path.dirname(os.path.realpath(__file__))
 device = torch.device('cpu')
 
 
-def make_oversampling_table(ImageModel, Sersic, nref=1000):
+def make_oversampling_table(ImageModel, Sersic, nref=10000, tol=0.001):
     """ Determine the minimum oversampling necessary for pixel fractional
     errors less than 0.001. """
 
@@ -108,7 +108,7 @@ def make_oversampling_table(ImageModel, Sersic, nref=1000):
                                     50, 50, 0., 0.])
             modpars = modpars.unsqueeze(0)
             model.update_parameters(modpars, torch.tensor([0]))
-            model.update_oversampling(oversample=None)
+            model.update_oversampling(oversample=2)
             ignorant_image = model.render().cpu()
             ignorant_image = ignorant_image.to(dtype=torch.get_default_dtype())
             residual = torch.abs(reference_image - ignorant_image)
@@ -132,7 +132,7 @@ def make_oversampling_table(ImageModel, Sersic, nref=1000):
 
                 # If central region contains greater than one third of
                 # the residual volume
-                if (contained >= 0.333):
+                if (contained >= 0.33):
                     log_contained = contained
                     opt_r[0] = r.item()
                     break
@@ -166,7 +166,7 @@ def make_oversampling_table(ImageModel, Sersic, nref=1000):
                 # If second annuli contains 99% of the residual volume
                 # left over from the central-region + first-annulus
                 if (((log_contained == 1.) |
-                     (contained >= log_contained + 0.999*(1.-log_contained)))):
+                     (contained >= log_contained + 0.99*(1.-log_contained)))):
                     opt_r[2] = r.item()
                     break
                 if r == 101:
@@ -230,11 +230,8 @@ def make_oversampling_table(ImageModel, Sersic, nref=1000):
                     if torch.sum(curr_mask) == 0:
                         break
 
-                    print(opt_sam)
-                    print(torch.max(error[0][curr_mask]))
-
                     # If criterion reached or maxed out, break
-                    cond = ((torch.max(error[0][curr_mask]) < 0.001) |
+                    cond = ((torch.max(error[0][curr_mask]) < tol) |
                             (opt_sam[k] == nref))
 
                     if cond:
@@ -278,5 +275,5 @@ def make_oversampling_table(ImageModel, Sersic, nref=1000):
 
             primary = fits.PrimaryHDU()
             hdul = fits.HDUList([primary, hdu1, hdu2, hdu3, hdu4, hdu5, hdu6])
-            hdul.writeto(install_dir + f'/automatic_oversampling_{nref}.fits',
-                         overwrite=True)
+            hdul.writeto(install_dir + f'/automatic_oversampling'
+                         f'_{nref}_{tol}.fits', overwrite=True)

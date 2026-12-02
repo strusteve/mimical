@@ -80,6 +80,9 @@ class Rotator(object):
         and/or unsmooth PSFs.
         """
 
+        images = images.clone()
+        angles = angles.clone()
+
         if (base_x is None) & (base_y is None):
             base_x, base_y = torch.meshgrid(torch.arange(images[0].shape[1],
                                                          device=self.device,
@@ -107,7 +110,7 @@ class Rotator(object):
         coords = torch.stack([coords]*len(angles))
 
         # Find which coords these came from in input image
-        anglemask = ((angles < -90) | (angles > 90))[0]
+        anglemask = (angles < -90) | (angles > 90)
         images[anglemask] = images.flip(dims=(1, 2))[anglemask]
         angles[anglemask] -= torch.sign(angles[anglemask]) * 180
         theta = torch.deg2rad(angles)
@@ -137,7 +140,8 @@ class Rotator(object):
         final_rot = torch.stack((dim0, dim1, dim2))
 
         # Get the original values of each pixel
-        padded_images = torch.nn.functional.pad(images, (0, 100, 0, 100))
+        pad = round(1.5 * (0.5**0.5 - 0.5) * (images.shape[-1] - 1))
+        padded_images = torch.nn.functional.pad(images, (0, pad, 0, pad))
         fluxes = padded_images[*final_rot.to(torch.int)]
 
         # Mask out boundaries and reshape
@@ -207,7 +211,8 @@ class Rotator(object):
         final_rot = torch.stack((dim0, dim1, dim2))
 
         # Get the original values of each pixel
-        padded_images = torch.nn.functional.pad(images, (0, 100, 0, 100))
+        pad = round((0.5**0.5 - 0.5) * (images.shape[-1] - 1))
+        padded_images = torch.nn.functional.pad(images, (0, pad, 0, pad))
         fluxes = padded_images[*final_rot.to(torch.int)]
 
         # Mask out boundaries and reshape
@@ -288,7 +293,7 @@ class Rotator(object):
                                                  dim2)).to(torch.int)
 
         # Find the flux values of each origin pixel in expanded grid
-        pad = int(1.5 * (0.5**0.5-0.5) * max(*images.shape[1:]))
+        pad = round((0.5**0.5 - 0.5) * (images.shape[-1] - 1)) + 1
         padded_images = torch.nn.functional.pad(images, (0, pad, 0, pad))
         fluxes = padded_images[*expanded_origin_dimcoords]
 
@@ -306,7 +311,7 @@ class Rotator(object):
             radius = 1 / (3.14159265358979323846**0.5)
             separation_xy = (expanded_origin.float()
                              - origin_coords[..., None, None])
-            separation = torch.sum(separation_xy**2, dim=1)
+            separation = torch.sqrt(torch.sum(separation_xy**2, dim=1))
 
             intersecting_area = (2 * (radius**2) *
                                  torch.arccos(separation / (2*radius))) - \
