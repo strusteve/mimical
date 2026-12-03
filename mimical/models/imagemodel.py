@@ -71,6 +71,9 @@ class ImageModel(object):
 
             H, W = self.base_xgrid.shape
             ph, pw = self.psf.shape[-2:]
+            if ph % 2 == 0 or pw % 2 == 0:
+                raise ValueError("PSF dimensions must be odd to ensure "
+                                 "unambiguous pixel centring.")
 
             self.fft_shape = (H + ph - 1, W + pw - 1)
 
