@@ -11,7 +11,6 @@ from scipy.linalg import cholesky, solve_triangular
 from copy import deepcopy
 from astropy.table import Table
 from astropy.io import fits
-import subprocess
 from scipy.special import logsumexp
 
 from ..priors.prior_handler import priorHandler
@@ -20,6 +19,7 @@ from ..utils import filter_set
 from ..utils import get_segmaps
 from ..utils import dilute_segmaps
 from ..utils import make_oversampling_table
+from ..utils import Terminal
 from ..models.submodels import Sersic
 from ..models.imagemodel import ImageModel
 from ..models import Kernels
@@ -83,13 +83,14 @@ class fit(object):
                  se_clean=False, se_maxdist=10,
                  dilute=True, dilute_radius=3, runtag='', rank=''):
 
-        if not os.path.isdir(dir_path + f"/mimical_output/posteriors{runtag}"):
-            subprocess.run(['mkdir', '-p',
-                            dir_path+"/mimical_output/cats"])
-            subprocess.run(['mkdir', '-p',
-                            dir_path+f"/mimical_output/models{runtag}"])
-            subprocess.run(['mkdir', '-p',
-                            dir_path+f"/mimical_output/posteriors{runtag}"])
+        os.makedirs(dir_path + "/mimical_output/cats",
+                    exist_ok=True)
+
+        os.makedirs(dir_path + f"/mimical_output/models{runtag}",
+                    exist_ok=True)
+
+        os.makedirs(dir_path + f"/mimical_output/posteriors{runtag}",
+                    exist_ok=True)
 
         # Set positional arguments
         self.id = id
@@ -183,16 +184,13 @@ class fit(object):
                                      self.id)
         self.sampler_prior_keys = self.phandler.keys
 
-        print(f"\nFitting object {self.id} with"
-              f" -{self.phandler.nsources}- parameter submodels with"
-              f" -{self.phandler.nparam}- parameter Mimical fit with "
-              f"dimensionality -{self.phandler.ndim}-.")
-
         # Code-timing interface
         self.calls = 0
         self.calltime = 0
 
         self.rank = rank
+
+        self.last_cache_clear = -10
 
     @torch.inference_mode()
     def get_residuals(self, param_vec):
@@ -213,7 +211,7 @@ class fit(object):
                  and isinstance(prior[0], tuple))):
                 lower, upper = prior[0]
                 if np.any((reverted[:, i] < lower) | (reverted[:, i] > upper)):
-                    print('Unphysical model detected.')
+                    print('Our-of-bound prior detected.')
                     return 'void', 'void', 'void'
 
         # Pull out model and mimical parameters
@@ -284,6 +282,8 @@ class fit(object):
 
     def lnlike(self, param_vec):
         """ Returns the log-likelihood for a given parameter vector. """
+
+        t0 = time.time()
 
         residuals, sigma, widths = self.get_residuals(param_vec)
         if isinstance(residuals, str):
@@ -357,11 +357,30 @@ class fit(object):
 
             total_like += -0.5 * (quadratic + logdet + norm)
 
+        self.calls += 1
+
+        if self.image_models.device.type == "mps":
+
+            allocated = torch.mps.driver_allocated_memory()
+            recommended = torch.mps.recommended_max_memory()
+
+            fraction = allocated / recommended
+
+            if (fraction > 0.50 or
+                    (fraction > 0.25 and
+                     self.calls - self.last_cache_clear >= 10)):
+
+                torch.mps.synchronize()
+                torch.mps.empty_cache()
+
+                self.last_cache_clear = self.calls
+
         return total_like
 
     def run(self, n_live=1000, pool=None, oversample=None,
             oversample_bl=None, oversample_radii=None,
-            model_device=torch.device('cpu'), verbose_sampler=True,
+            model_device=torch.device('cpu'),
+            verbose=True, verbose_sampler=True,
             timeout=np.inf, rotmethod='interpolation',
             corrkernel=Kernels.triang, auto_nref=10000,
             auto_tol=0.001, dt=torch.float32):
@@ -391,8 +410,24 @@ class fit(object):
             available GPU, compatable with apple silicon.
 
         verbose : bool
+            Display Mimical fitting configuration and results.
+
+        verbose_sampler : bool
             Whether or not to have verbose output from the Nautilus sampler.
         """
+
+        terminal = Terminal(enabled=verbose)
+
+        terminal.section(f"Mimical | Setup for {self.id}",
+                         {"Number of images": len(self.wavs),
+                          "Image dimensions": (f"{self.images.shape[1]} x "
+                                               f"{self.images.shape[2]} px"),
+                          "Submodel parameters": self.phandler.nsources,
+                          "Total parameters": self.phandler.nparam,
+                          "Sampling dimensionality": self.phandler.ndim,
+                          "Model device": model_device,
+                          "Oversampling": oversample,
+                          "Sampler pool": pool})
 
         # Set oversampling and find accelerator platform if available.
         self.oversample = oversample
@@ -496,14 +531,13 @@ class fit(object):
         # Define posterior output path
         posterior_path = (dir_path + f'/mimical_output/'
                           f'posteriors{self.runtag}/{self.id}.fits')
+        self.sampling_time = None
+        self.posterior_loaded = os.path.isfile(posterior_path)
 
         # Check if a posterior already exists
-        if os.path.isfile(posterior_path):
+        if self.posterior_loaded:
 
             posterior = Table.read(posterior_path)
-
-            print(f"Loading existing posterior for object {self.id} at "
-                  f"{posterior_path}")
 
             self.raw_points = np.column_stack([
                 posterior[key] for key in self.sampler_prior_keys])
@@ -526,10 +560,7 @@ class fit(object):
             self.success = sampler.run(verbose=verbose_sampler,
                                        timeout=timeout * 60)
 
-            sampling_time = (time.time() - t0) / 60
-
-            print(f"Sampling time for object {self.id} (minutes):"
-                  f" {sampling_time}")
+            self.sampling_time = (time.time() - t0) / 60
 
             # Retrieve the complete weighted posterior
             (self.raw_points,
@@ -550,6 +581,9 @@ class fit(object):
         self.weights = np.exp(
             self.raw_log_w - logsumexp(self.raw_log_w))
 
+        # Calculate weight-based effective sample size
+        self.n_eff = 1.0 / np.sum(self.weights**2)
+
         # Identify maximum-likelihood sample before resampling
         self.maxL_sample = self.raw_points[np.argmax(self.raw_log_l)]
 
@@ -563,6 +597,19 @@ class fit(object):
 
         self.samples = self.raw_points[indices]
         self.log_l = self.raw_log_l[indices]
+
+        terminal.section(f"Mimical | Results for {self.id}",
+                         {"Status": ("Complete"
+                                     if self.success
+                                     else "Incomplete"),
+                          "Sampling time": (f"{self.sampling_time:.2f} min"
+                                            if self.sampling_time is not None
+                                            else "N/A"),
+                          "Effective samples": f"{self.n_eff:,.1f}",
+                          "Posterior": ("Loaded"
+                                        if self.posterior_loaded
+                                        else "Saved"),
+                          "Posterior file": os.path.basename(posterior_path)})
 
     def calc_chisq(self, param_vec):
         """ Calculates the Chisq value for the given parameter vector. """
@@ -772,15 +819,13 @@ class fit(object):
 
     def save_plots(self):
 
-        if not os.path.isdir(dir_path + f"/mimical_output/plots{self.runtag}"):
-            subprocess.run(['mkdir', '-p', dir_path + f"/mimical_output/"
-                            f"plots{self.runtag}/summary_plots"])
-            subprocess.run(['mkdir', '-p', dir_path + f"/mimical_output/"
-                            f"plots{self.runtag}/corner_plots"])
-            subprocess.run(['mkdir', '-p', dir_path + f"/mimical_output/"
-                            f"plots{self.runtag}/error_plots"])
-            subprocess.run(['mkdir', '-p', dir_path + f"/mimical_output/"
-                            f"plots{self.runtag}/trend_plots"])
+        plot_dir = os.path.join(dir_path, f"mimical_output/plots{self.runtag}")
+
+        for subdir in ("summary_plots",
+                       "corner_plots",
+                       "error_plots",
+                       "trend_plots"):
+            os.makedirs(os.path.join(plot_dir, subdir), exist_ok=True)
 
         # Plot and save the corner plot
         mask = self.phandler.smask
@@ -791,7 +836,8 @@ class fit(object):
                           labels=np.array(self.sampler_prior_keys)[mask],
                           color='black',
                           plot_datapoints=False,
-                          range=range)
+                          range=range,
+                          quiet=True)
             plt.savefig(dir_path+f'/mimical_output/plots{self.runtag}/'
                         f'corner_plots/{self.id}_corner.pdf',
                         bbox_inches='tight',

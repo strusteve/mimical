@@ -72,28 +72,30 @@ def get_segmaps(id, wavs, images, filter_names, se_maxdist, runtag=''):
                            f"segmaps{runtag}/{id}_{filter_names[i]}.fits"
                            )[0].data.astype(float)
 
-        # Set object of interest
-        if (len(cat) == 0):
-            obj_of_interest = None
-        elif len(cat) == 1:
-            obj_of_interest = cat.iloc[0]
-        else:
-            interindex = np.argmin(np.array(cat['sep'].values))
-            obj_of_interest = cat.loc[cat['NUMBER'].values[interindex]]
-
         segmap_new = np.zeros_like(segmap)
 
-        # If closest object is not near centre, cut it / others
-        if obj_of_interest['sep'] > se_maxdist:
-            segmap_new[segmap != 0] = 2
+        # Set object of interest
+        if (len(cat) == 0):
+            segmaps_new.append(segmap_new)
 
-        # If closest object is near centre, cut all else
         else:
-            segmap_new[segmap == obj_of_interest['NUMBER']] = 1
-            segmap_new[(segmap != 0) &
-                       (segmap != obj_of_interest['NUMBER'])] = 2
+            if len(cat) == 1:
+                obj_of_interest = cat.iloc[0]
+            else:
+                interindex = np.argmin(np.array(cat['sep'].values))
+                obj_of_interest = cat.loc[cat['NUMBER'].values[interindex]]
 
-        segmaps_new.append(segmap_new)
+            # If closest object is not near centre, cut it / others
+            if obj_of_interest['sep'] > se_maxdist:
+                segmap_new[segmap != 0] = 2
+
+            # If closest object is near centre, cut all else
+            else:
+                segmap_new[segmap == obj_of_interest['NUMBER']] = 1
+                segmap_new[(segmap != 0) &
+                           (segmap != obj_of_interest['NUMBER'])] = 2
+
+            segmaps_new.append(segmap_new)
 
     return segmaps_new
 

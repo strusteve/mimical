@@ -5,11 +5,12 @@ try:
     rank = comm.Get_rank()
     size = comm.Get_size()
 except ImportError:
-    print('Unable to import mpi4py, defaulting to single core.')
+    comm = None
     rank = 0
     size = 1
 
 from .fit import fit
+from ..utils import Terminal
 
 
 class fitCatalogue(object):
@@ -49,95 +50,195 @@ class fitCatalogue(object):
                  load_mimical_prior, **kwargs):
 
         self.runtag = runtag
-        self.id_list = id_list
+        self.id_list = np.asarray(id_list)
+
+        if self.id_list.ndim != 1:
+            raise ValueError("id_list must be one-dimensional.")
+
+        if len(np.unique(self.id_list)) != len(self.id_list):
+            raise ValueError("id_list must contain unique object IDs.")
+
         self.load_images = load_images
         self.load_filt_list = load_filt_list
         self.load_psfs = load_psfs
         self.load_mimical_prior = load_mimical_prior
         self.kwargs = kwargs
-        self.done = np.zeros_like(self.id_list, dtype='int')
 
-    def run(self, **run_kwargs):
-        """ Runs the nested sampler to sample models, and processes its output.
+    def run(self, verbose=True, verbose_sampler=True, **run_kwargs):
+        """Run catalogue fitting and process its output.
 
         Parameters
         ----------
 
-        n_live : int
-            Number of live points in nested sampling algorithm.
+        verbose : bool
+            Display catalogue fitting information and progress.
 
-        make_plots : bool
-            Save key plots.
+        verbose_sampler : bool
+            Display sampler progress during serial execution.
+            Ignored during parallel catalogue fitting.
         """
 
+        terminal = Terminal(enabled=verbose and rank == 0)
+
+        n_objects = len(self.id_list)
+        n_workers = max(1, size - 1)
+
+        self.done = np.zeros(n_objects, dtype=int)
+
+        silent_kwargs = {**run_kwargs,
+                         "verbose": False,
+                         "verbose_sampler": False}
+
+        terminal.section(f"Mimical | Catalogue {self.runtag}",
+                         {"Number of objects": n_objects,
+                          "Execution mode": "Serial" if size == 1 else "MPI",
+                          "MPI processes": size,
+                          "Fitting workers": n_workers,
+                          "Model device": run_kwargs.get("model_device",
+                                                         "cpu"),
+                          "Oversampling": run_kwargs.get("oversample", None),
+                          "Live points": run_kwargs.get("n_live", 1000),
+                          "Sampler pool": run_kwargs.get("pool", None),
+                          "Timeout (min)": run_kwargs.get("timeout", np.inf)})
+
+        if n_objects == 0:
+            terminal.warning("No objects to fit.")
+            return
+
+        # Serial execution
         if size == 1:
-            for id in self.id_list:
-                single = fit(id, self.load_images(id),
+
+            for i, id in enumerate(self.id_list):
+
+                single = fit(id,
+                             self.load_images(id),
                              self.load_filt_list(id),
                              self.load_psfs(id),
                              self.load_mimical_prior(id),
-                             runtag="/"+self.runtag, **self.kwargs)
-                single.run(**run_kwargs)
+                             runtag="/" + self.runtag,
+                             **self.kwargs)
+
+                single.run(verbose=verbose,
+                           verbose_sampler=verbose_sampler,
+                           **run_kwargs)
+
                 single.save_output()
-            print(f'All {len(self.id_list)} objects done.')
 
-        else:
-            if rank == 0:
-                # give out first IDs to fit
-                for i in range(1, size):
-                    if np.min(self.done) == 0:
-                        new_id = self.id_list[np.argmin(self.done)]
-                        comm.send(new_id, dest=i)
-                        self.done[np.argmin(self.done)] = 1
-                    else:
-                        comm.send(None, dest=i)
+                self.done[i] = 2
 
-                # If all objects are done end
-                if np.min(self.done) == 2:
+            terminal.success(f"All {n_objects} objects processed.")
+
+        # Parallel execution: master
+        elif rank == 0:
+
+            # Distribute initial objects to workers
+            for i in range(1, size):
+
+                if np.any(self.done == 0):
+
+                    idx = np.flatnonzero(self.done == 0)[0]
+                    new_id = self.id_list[idx]
+
+                    self.done[idx] = 1
+
+                    comm.send(new_id, dest=i)
+
+                    terminal.info(f"Rank {i:02d} | Object {new_id} | Assigned")
+
+                else:
+
+                    comm.send(None, dest=i)
+
+            # Receive results and distribute remaining objects
+            while True:
+
+                (done_id, done_rank,
+                 sampling_time) = comm.recv(source=MPI.ANY_SOURCE)
+
+                # Mark object as returned
+                self.done[self.id_list == done_id] = 2
+
+                # Assign the next object to the available worker
+                if np.any(self.done == 0):
+
+                    idx = np.flatnonzero(self.done == 0)[0]
+                    new_id = self.id_list[idx]
+
+                    self.done[idx] = 1
+
+                    comm.send(new_id, dest=done_rank)
+
+                    terminal.info(f"Rank {done_rank:02d} | "
+                                  f"Object {new_id} | Assigned")
+
+                else:
+
+                    comm.send(None, dest=done_rank)
+
+                # Load completed posterior and update catalogue
+                single = fit(done_id,
+                             self.load_images(done_id),
+                             self.load_filt_list(done_id),
+                             self.load_psfs(done_id),
+                             self.load_mimical_prior(done_id),
+                             runtag="/" + self.runtag,
+                             **self.kwargs)
+
+                single.run(**silent_kwargs)
+
+                single.save_output(save_catalogue=True,
+                                   save_model=False,
+                                   save_plots=False)
+
+                # Report result
+                n_done = np.count_nonzero(self.done == 2)
+
+                time_str = (f"{sampling_time:.2f} min"
+                            if sampling_time is not None
+                            else "Loaded posterior")
+
+                message = (f"Rank {done_rank:02d} | "
+                           f"Object {done_id} | "
+                           f"{'Complete'
+                              if single.success
+                              else 'Incomplete'} | "
+                           f"{time_str} | "
+                           f"{n_done}/{n_objects}")
+
+                if single.success:
+                    terminal.success(message)
+                else:
+                    terminal.warning(message)
+
+                # End when all objects have been processed
+                if np.all(self.done == 2):
+
+                    terminal.success(f"All {n_objects} objects processed.")
+
                     return
 
-                while True:  # Add results to catalogue + distribute new IDs
-                    done_id, done_rank = comm.recv(source=MPI.ANY_SOURCE)
-                    # mark as done
-                    self.done[self.id_list == done_id] = 2
+        # Parallel execution: workers
+        else:
 
-                    # Send new ID to process
-                    if np.min(self.done) == 0:
-                        new_id = self.id_list[np.argmin(self.done != 0)]
-                        self.done[self.id_list == new_id] = 1
-                        comm.send(new_id, dest=done_rank)
-                    else:
-                        comm.send(None, dest=done_rank)
+            while True:
 
-                    # Load old ID into catalogue
-                    single = fit(done_id, self.load_images(done_id),
-                                 self.load_filt_list(done_id),
-                                 self.load_psfs(done_id),
-                                 self.load_mimical_prior(done_id),
-                                 runtag="/"+self.runtag, **self.kwargs)
-                    single.run(**run_kwargs)
-                    single.save_output(save_catalogue=True,
-                                       save_model=False,
-                                       save_plots=False)
+                id = comm.recv(source=0)
 
-                    # if all objects done end
-                    if np.min(self.done) == 2:
-                        print(f'All {len(self.id_list)} objects done.')
-                        return
+                if id is None:
+                    return
 
-            else:
-                while True:
-                    id = comm.recv(source=0)
-                    if id is None:
-                        return
+                single = fit(id,
+                             self.load_images(id),
+                             self.load_filt_list(id),
+                             self.load_psfs(id),
+                             self.load_mimical_prior(id),
+                             runtag="/" + self.runtag,
+                             **self.kwargs)
 
-                    single = fit(id, self.load_images(id),
-                                 self.load_filt_list(id),
-                                 self.load_psfs(id),
-                                 self.load_mimical_prior(id),
-                                 runtag="/"+self.runtag, **self.kwargs)
-                    single.run(**run_kwargs)
-                    single.save_output(save_catalogue=False,
-                                       save_model=True,
-                                       save_plots=True)
-                    comm.send([id, rank], dest=0)
+                single.run(**silent_kwargs)
+
+                single.save_output(save_catalogue=False,
+                                   save_model=True,
+                                   save_plots=True)
+
+                comm.send([id, rank, single.sampling_time], dest=0)
