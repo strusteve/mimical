@@ -16,7 +16,7 @@ def taper_edges(psf, width=10):
 
     def window(n):
         d = torch.minimum(torch.arange(n), torch.arange(n).flip(0))
-        t = torch.clamp(d / width, max=1).to(psf.dtype)
+        t = torch.clamp(d / width, max=1).to(psf.dtype).to(psf.device)
         return 0.5 * (1 - torch.cos(torch.pi * t))
 
     out = psf * window(psf.shape[-2])[:, None] * window(psf.shape[-1])[None, :]

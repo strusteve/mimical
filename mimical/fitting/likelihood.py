@@ -45,6 +45,13 @@ class Likelihood:
                                           self.phandler.smask)
             if key.startswith('psf_pa'))
 
+        # The correlation Cholesky factors are cached only for a fixed
+        # width (a fitted width changes on every call)
+        self._width_fitted = any(
+            fitted for key, fitted in zip(self.phandler.keys,
+                                          self.phandler.smask)
+            if key.startswith('correlation_width'))
+
         # Relationship priors with bounds (column index, lower, upper)
         self._relationship_bounds = []
         priors = (sub for prior in self.mimical_prior.values()
@@ -57,17 +64,16 @@ class Likelihood:
                 self._relationship_bounds.append((i, *prior[0]))
 
     def _correlation_cholesky(self, n, w):
-        """ Cholesky factor of the n x n correlation matrix of width w.
-        Cached when w is fixed (carries no gradient). """
+        """ Cholesky factor of the n x n correlation matrix of width w,
+        cached when the width is fixed. """
 
         xi = torch.arange(n, dtype=torch.float64)
-        if isinstance(w, torch.Tensor) and w.requires_grad:
-            return torch.linalg.cholesky(
-                self.corrkernel(xi, w))
-        key = (n, float(w))
+        if self._width_fitted:
+            return torch.linalg.cholesky(self.corrkernel(xi, w))
+        key = (n, float(w.detach()))
         if key not in self._cholesky_cache:
             self._cholesky_cache[key] = torch.linalg.cholesky(
-                self.corrkernel(xi, torch.tensor(float(w), dtype=xi.dtype)))
+                self.corrkernel(xi, torch.tensor(key[1], dtype=xi.dtype)))
         return self._cholesky_cache[key]
 
     def _residuals(self, theta):
@@ -158,7 +164,8 @@ class Likelihood:
         return total
 
     def nested_log_likelihood(self, theta):
-        """ Log-likelihood as a float, without gradients (for nested sampling). """
+        """ Log-likelihood as a float, without gradients (for nested
+        sampling). """
 
         with torch.no_grad():
             total_like = float(self.log_likelihood(
