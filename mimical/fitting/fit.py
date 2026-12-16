@@ -11,7 +11,7 @@ from astropy.table import Table
 from astropy.io import fits
 from scipy.special import logsumexp
 
-from ..priors.prior_handler import priorHandler
+from ..priors.prior_handler import PriorHandler
 from ..priors.distributions import Prior
 from ..plotting import plotting
 from ..utils import effective_wavelengths
@@ -85,7 +85,7 @@ def _ordered_prior(mimical_prior):
     return ordered
 
 
-class fit(Likelihood):
+class Fit(Likelihood):
     """ Fit a singly- or multiply-imaged object with a 2D model.
 
     Parameters
@@ -238,7 +238,7 @@ class fit(Likelihood):
             self.mimical_prior['rms'] = infer_rms
 
         # Initiate the prior handler object, used to parse and translate priors
-        self.phandler = priorHandler(self.mimical_prior,
+        self.phandler = PriorHandler(self.mimical_prior,
                                      self.mimical_keys,
                                      self.filter_names,
                                      self.wavs)
@@ -631,7 +631,7 @@ class fit(Likelihood):
         self.n_eff = n_eff
 
         # Identify maximum-likelihood sample before resampling
-        self.maxL_sample = self.raw_points[np.argmax(self.raw_log_l)]
+        self.max_like_sample = self.raw_points[np.argmax(self.raw_log_l)]
 
         # Generate equally weighted posterior for downstream methods
         n_post = 10000
@@ -677,7 +677,7 @@ class fit(Likelihood):
         each filter), with the chi-square of the maximum-likelihood
         sample. """
 
-        chisq, numd = self.chi_squared(self.maxL_sample)
+        chisq, numd = self.chi_squared(self.max_like_sample)
         fit_stats = {'chisq': chisq, 'numd': numd,
                      'red_chisq': chisq / (numd - self.phandler.ndim),
                      'success': self.success}
@@ -750,7 +750,7 @@ class fit(Likelihood):
         """ Save the maximum-likelihood model image (without background)
         of each filter. """
 
-        reverted = self.phandler.revert(self.maxL_sample)
+        reverted = self.phandler.revert(self.max_like_sample)
         n = int(np.sum(self.phandler.n_params_per_source))
         self.image_models.update_parameters(torch.tensor(reverted[:, :n]),
                                             torch.tensor(reverted[:, n]))
@@ -788,7 +788,7 @@ class fit(Likelihood):
 
         # Plot and save the maxL fit
         plotting.plot_best(self.images, self.wavs, self.image_models,
-                           self.maxL_sample,
+                           self.max_like_sample,
                            self.phandler, self.filter_names,
                            self.contmaps)
         plt.savefig(f"{plot_dir}/summary_plots/{self.id}_fit_summary.pdf",
@@ -804,7 +804,7 @@ class fit(Likelihood):
         # Plot the errors used in fitting
         plotting.plot_errors(self.images, self.wavs, self.mimical_prior,
                              self.image_models,
-                             self.maxL_sample,
+                             self.max_like_sample,
                              self.phandler, self.filter_names,
                              self.contmaps)
         plt.savefig(f"{plot_dir}/error_plots/{self.id}_errors.pdf",

@@ -3,7 +3,7 @@ from ..utils import SquareIntersectionPredictor
 from ..utils import train_nn
 import torch
 import os
-import torch.nn.functional as Fnn
+import torch.nn.functional as nnf
 
 torch.set_default_dtype(torch.float64)
 install_dir = os.path.dirname(os.path.realpath(__file__))
@@ -65,12 +65,12 @@ class Rotator(object):
         theta[:, 1, 1] = torch.cos(torch.deg2rad(angles))
 
         # Compute pytorch flowfield grid
-        grid = Fnn.affine_grid(theta,
+        grid = nnf.affine_grid(theta,
                                images4.shape,
                                align_corners=False)
 
         # Sample pytorch flowfield grid
-        rotated = Fnn.grid_sample(images4,
+        rotated = nnf.grid_sample(images4,
                                   grid,
                                   mode=mode,
                                   padding_mode="zeros",
@@ -107,7 +107,7 @@ class Rotator(object):
                               for image, q in zip(images, quarters)])
 
         pad = (n + 1) // 2
-        images = Fnn.pad(images, (pad, pad, pad, pad))
+        images = nnf.pad(images, (pad, pad, pad, pad))
         images = self._fourier_upsample(images, upsample)
 
         # Coordinates from the rotation centre, in upsampled pixels
@@ -185,9 +185,9 @@ class Rotator(object):
         theta = torch.deg2rad(angles)
         # Rotation matrix [[cos, -sin], [sin, cos]] for each angle
         c, sn = torch.cos(theta), torch.sin(theta)
-        rotM = torch.stack([torch.stack([c, -sn], -1),
+        rot_m = torch.stack([torch.stack([c, -sn], -1),
                             torch.stack([sn, c], -1)], -2)
-        coords = (rotM @ coords)
+        coords = (rot_m @ coords)
         coords[:, 0] += (images[0].shape[1]-1)/2
         coords[:, 1] += (images[0].shape[0]-1)/2
         coords = coords.reshape(coords.shape[0],

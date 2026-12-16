@@ -59,7 +59,7 @@ class PriorStep(object):
         return powerlaw_values(t, self.wavs)
 
 
-class priorHandler(object):
+class PriorHandler(object):
     """ Translates Mimical priors into sampler priors, and sampler
     samples into model parameters in each filter.
 

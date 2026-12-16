@@ -15,22 +15,27 @@ class Kernels:
     a correlation length. independent ignores w and assumes uncorrelated
     noise; fix correlation_width to any value when using it. """
 
+    @staticmethod
     def independent(xi, w):
         return torch.eye(len(xi), dtype=xi.dtype, device=xi.device)
 
+    @staticmethod
     def triang(xi, w):
         diff = (xi[:, None] - xi[None, :]).abs()
         return torch.clamp(1.0 - diff / w, min=0.0)
 
+    @staticmethod
     def sqexp(xi, w):
         diff = (xi[:, None] - xi[None, :]).abs()
-        R = torch.exp(-0.5 * (diff / w)**2)
-        return R
+        r = torch.exp(-0.5 * (diff / w)**2)
+        return r
 
+    @staticmethod
     def matern32(xi, w):
         d = (xi[:, None] - xi[None, :]).abs() * (3 ** 0.5) / w
         return (1.0 + d) * torch.exp(-d)
 
+    @staticmethod
     def matern52(xi, w):
         d = (xi[:, None] - xi[None, :]).abs() * (5 ** 0.5) / w
         return (1.0 + d + d**2 / 3.0) * torch.exp(-d)

@@ -109,7 +109,7 @@ class ImageModel(object):
         elif pad is None:
             pad = psf.shape[-1] // 2
         self.pad = pad
-        self.H, self.W = len(y), len(x)
+        self.height, self.width = len(y), len(x)
         steps = torch.arange(1, pad + 1)
         x = torch.cat([x[0] - steps.flip(0), x, x[-1] + steps])
         y = torch.cat([y[0] - steps.flip(0), y, y[-1] + steps])
@@ -129,7 +129,7 @@ class ImageModel(object):
             if psf_taper:
                 self.psf = taper_edges(self.psf, psf_taper)
 
-            H, W = self.base_xgrid.shape
+            height, width = self.base_xgrid.shape
             ph, pw = self.psf.shape[-2:]
             if ph % 2 == 0 or pw % 2 == 0:
                 raise ValueError("PSF dimensions must be odd to ensure "
@@ -139,8 +139,8 @@ class ImageModel(object):
             # only into the padding (removed after convolving) as long as
             # the grid is at least the image plus pad + PSF half-width
             self.fft_shape = (
-                next_fast_len(H + max(0, ph // 2 - pad), real=True),
-                next_fast_len(W + max(0, pw // 2 - pad), real=True))
+                next_fast_len(height + max(0, ph // 2 - pad), real=True),
+                next_fast_len(width + max(0, pw // 2 - pad), real=True))
             self.psf_fft = self.psf_transform(self.psf)
 
         else:
@@ -209,15 +209,15 @@ class ImageModel(object):
         if self.psf is None:
             raise ValueError("oversample='auto' needs a PSF; without one, "
                              "use an integer oversample or None.")
-        R_max = largest_core(self.ellip_max, cap=self.core_cap,
+        r_max = largest_core(self.ellip_max, cap=self.core_cap,
                              fade_width=self.core_fade_width)
         self.fft_shape = tuple(
-            max(n, next_fast_len(int(np.ceil(size + self.pad + R_max)),
+            max(n, next_fast_len(int(np.ceil(size + self.pad + r_max)),
                                  real=True))
-            for n, size in zip(self.fft_shape, (self.H, self.W)))
+            for n, size in zip(self.fft_shape, (self.height, self.width)))
         self.psf_fft = self.psf_transform(self.psf)
         self._rotated_key = None
-        self.auto_renderer = AutoRenderer(self, R_max, cap=self.core_cap,
+        self.auto_renderer = AutoRenderer(self, r_max, cap=self.core_cap,
                                           fade_width=self.core_fade_width)
 
     def render(self):
@@ -249,7 +249,7 @@ class ImageModel(object):
                 self._rotated_fft = self.rotated_psf_fft()
             psf_fft = self._rotated_fft
 
-        return self.PSFconvolve(spectrum, psf_fft)
+        return self.psf_convolve(spectrum, psf_fft)
 
     def rotated_psf_fft(self):
         """ Fourier transform of the PSF rotated by psf_pa. """
@@ -385,7 +385,7 @@ class ImageModel(object):
 
         return model_image
 
-    def PSFconvolve(self, spectrum, psf_fft):
+    def psf_convolve(self, spectrum, psf_fft):
         """ Convolve the model image, given by its Fourier transform
         (rfft2 with s=self.fft_shape), with a PSF given by its Fourier
         transform. Returns the image without its padding. """
@@ -396,4 +396,4 @@ class ImageModel(object):
 
         conv_im = torch.fft.irfft2(spectrum * psf_fft, s=self.fft_shape)
 
-        return conv_im[..., y0:y0 + self.H, x0:x0 + self.W]
+        return conv_im[..., y0:y0 + self.height, x0:x0 + self.width]

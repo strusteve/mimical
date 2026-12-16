@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mimical"
-version = "0.10.0"
+version = "0.11.0"
 description = "Bayesian multi-band light-profile fitting for galaxies: fit Sérsic models across many filters at once, with nested or NUTS sampling and GPU support."
 readme = { file = "README.rst", content-type = "text/x-rst" }
 authors = [{ name = "Struan Stevenson", email = "struan.stevenson@ed.ac.uk" }]

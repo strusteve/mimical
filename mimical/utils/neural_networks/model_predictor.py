@@ -37,5 +37,5 @@ class SquareIntersectionPredictor:
 
     @torch.no_grad()
     def predict(self, dxs, dys, theta2):
-        X = self.featurize(dxs, dys, theta2)
-        return self.model(X).clamp(0, 1).reshape(-1)
+        x = self.featurize(dxs, dys, theta2)
+        return self.model(x).clamp(0, 1).reshape(-1)

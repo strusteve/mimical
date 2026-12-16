@@ -21,9 +21,9 @@ def transformed_square(center, theta):
 
 
 def intersection_area(dx, dy, theta2):
-    A = transformed_square((0, 0), 0)
-    B = transformed_square((dx, dy), theta2)
-    return A.intersection(B).area
+    square_a = transformed_square((0, 0), 0)
+    square_b = transformed_square((dx, dy), theta2)
+    return square_a.intersection(square_b).area
 
 
 def generate_dataset(n):
@@ -33,7 +33,7 @@ def generate_dataset(n):
 
     r = np.sqrt(dxs*dxs + dys*dys)
 
-    X = np.stack([dxs,
+    x = np.stack([dxs,
                   dys,
                   r,
                   np.sin(t2),
@@ -43,35 +43,35 @@ def generate_dataset(n):
                   for dx, dy, th2
                   in zip(dxs, dys, t2)], dtype=np.float32).reshape(-1, 1)
 
-    return X, y
+    return x, y
 
 
 def train_nn(model, device="cpu"):
 
     print('Training square intersection model...')
     # data
-    X, y = generate_dataset(1_000_000)
+    x, y = generate_dataset(1_000_000)
     # Shuffle indices
-    perm = np.random.permutation(len(X))
+    perm = np.random.permutation(len(x))
 
     # 90% train, 10% validation
-    split = int(0.9 * len(X))
+    split = int(0.9 * len(x))
     train_idx = perm[:split]
     val_idx = perm[split:]
 
-    X_train = torch.tensor(X[train_idx], dtype=torch.float32, device=device)
+    x_train = torch.tensor(x[train_idx], dtype=torch.float32, device=device)
     y_train = torch.tensor(y[train_idx], dtype=torch.float32, device=device)
 
-    X_val = torch.tensor(X[val_idx], dtype=torch.float32, device=device)
+    x_val = torch.tensor(x[val_idx], dtype=torch.float32, device=device)
     y_val = torch.tensor(y[val_idx], dtype=torch.float32, device=device)
 
     train_loader = DataLoader(
-        TensorDataset(X_train, y_train),
+        TensorDataset(x_train, y_train),
         batch_size=512,
         shuffle=True)
 
     val_loader = DataLoader(
-        TensorDataset(X_val, y_val),
+        TensorDataset(x_val, y_val),
         batch_size=512,
         shuffle=False)
 
@@ -107,7 +107,7 @@ def train_nn(model, device="cpu"):
     torch.save(model.state_dict(), install_dir + "/square_intersection_nn.pth")
 
     model.eval()
-    pred = model(X_val).cpu().detach().numpy().flatten()
+    pred = model(x_val).cpu().detach().numpy().flatten()
     true = y_val.cpu().numpy().flatten()
     err = pred - true
     print(f"Validation |error|: mean {np.mean(np.abs(err)):.2e}, "

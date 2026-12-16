@@ -40,7 +40,7 @@ Mimical is an intensity-modelling code optimised for multiply imaged objects. It
                      'counts_per_flux': 1e6,
                      'correlation_width': 1.}
 
-    fit = mimical.fit('0', images, filt_list, psfs, mimical_prior)
+    fit = mimical.Fit('0', images, filt_list, psfs, mimical_prior)
     fit.run('nested', corrkernel=mimical.Kernels.independent)
     fit.save_plots()
 

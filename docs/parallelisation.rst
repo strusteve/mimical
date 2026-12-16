@@ -5,7 +5,7 @@ Mimical can be parallelised in two ways:
 
 * **Likelihood calls**: pass ``pool=<ncores>`` to ``fit.run('nested', ...)``.
   Best for single-object fits.
-* **Catalogue fits**: run a :class:`mimical.fitCatalogue` script under MPI,
+* **Catalogue fits**: run a :class:`mimical.FitCatalogue` script under MPI,
   e.g. ``mpiexec -n <ncores> python script.py``. Best for large catalogues.
 
 Combining both is untested.

@@ -9,11 +9,11 @@ except ImportError:
     rank = 0
     size = 1
 
-from .fit import fit
+from .fit import Fit
 from ..utils import Terminal
 
 
-class fitCatalogue(object):
+class FitCatalogue(object):
     """ Fit a catalogue of singly- or multiply-imaged objects with a 2D model
         via Bayesian inference.
 
@@ -65,9 +65,9 @@ class fitCatalogue(object):
         self.kwargs = kwargs
 
     def _make_fit(self, id):
-        """ The fit object of one catalogue object. """
+        """ The Fit object of one catalogue object. """
 
-        return fit(id,
+        return Fit(id,
                    self.load_images(id),
                    self.load_filt_list(id),
                    self.load_psfs(id),

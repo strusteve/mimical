@@ -4,7 +4,7 @@ Fitting options
 Setting up a fit
 ----------------
 
-``mimical.fit(id, images, filt_list, psfs, mimical_prior, ...)`` accepts:
+``mimical.Fit(id, images, filt_list, psfs, mimical_prior, ...)`` accepts:
 
 * ``psf_pixel_box = True``: whether the PSFs include the pixel average (as
   empirical PSFs do). Set ``False`` for point-sampled PSFs.
@@ -22,7 +22,7 @@ Running
 
 ``fit.run(sampler, **kwargs)`` with ``sampler`` ``'nested'`` (nested
 sampling) or ``'nuts'`` (No-U-Turn sampling) passes the keyword arguments on
-to :meth:`mimical.fit.run_nested` or :meth:`mimical.fit.run_nuts`.
+to :meth:`mimical.Fit.run_nested` or :meth:`mimical.Fit.run_nuts`.
 
 Nested sampling (``run_nested``)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

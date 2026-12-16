@@ -1,6 +1,6 @@
-""" The samplers used by mimical.fit: the Nautilus nested sampler and the
+""" The samplers used by mimical.Fit: the Nautilus nested sampler and the
 No-U-Turn Sampler (NUTS, from Pyro). Both work on plain functions of the
-sampled parameters, so they do not need the fit object. """
+sampled parameters, so they do not need the Fit object. """
 
 import time
 
@@ -186,16 +186,16 @@ def curvature_mass_matrix(log_post, z, h=1e-4, dense=False, min_eig=1e-3):
         return g
 
     nd = len(z)
-    H = torch.empty((nd, nd), dtype=z.dtype)
+    hess = torch.empty((nd, nd), dtype=z.dtype)
     for j in range(nd):
         dz = torch.zeros_like(z)
         dz[j] = h
-        H[:, j] = -(grad(z + dz) - grad(z - dz)) / (2 * h)
-    H = 0.5 * (H + H.T)
+        hess[:, j] = -(grad(z + dz) - grad(z - dz)) / (2 * h)
+    hess = 0.5 * (hess + hess.T)
 
-    if not torch.all(torch.isfinite(H)):
+    if not torch.all(torch.isfinite(hess)):
         return None
-    evals, evecs = torch.linalg.eigh(H)
+    evals, evecs = torch.linalg.eigh(hess)
     evals = torch.clamp(evals.abs(), min=min_eig)
     cov = (evecs / evals) @ evecs.T
     cov = 0.5 * (cov + cov.T)

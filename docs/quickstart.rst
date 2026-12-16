@@ -40,7 +40,7 @@ A single-filter Sérsic fit:
     mimical_prior['counts_per_flux'] = 1e6
     mimical_prior['correlation_width'] = 1.  # ignored by Kernels.independent
 
-    fit = mimical.fit('0', image, filt_list, psf, mimical_prior)
+    fit = mimical.Fit('0', image, filt_list, psf, mimical_prior)
     fit.run('nested', corrkernel=mimical.Kernels.independent)
     fit.save_plots()
 

@@ -1,2 +1,7 @@
-from .fit import fit
-from .fit_catalogue import fitCatalogue
+from .fit import Fit
+from .fit_catalogue import FitCatalogue
+
+__all__ = [
+    "Fit",
+    "FitCatalogue",
+]

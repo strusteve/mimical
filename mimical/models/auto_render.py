@@ -8,7 +8,7 @@ the PSF. Each submodel is rendered with the exact method it allows:
   that are smooth on the pixel scale.
 
 A radial submodel is split into two parts with a weight w(r): 1 inside a
-radius R1, falling smoothly to 0 at R2.
+radius r_inner, falling smoothly to 0 at r_outer.
 
 * The core, I w, holds everything that is sharp on the pixel scale (a cusp,
   the steep edge of a small low-n profile). It is transformed exactly.
@@ -16,9 +16,11 @@ radius R1, falling smoothly to 0 at R2.
   integrate it accurately, and the pixel grid holds it without aliasing.
 
 The core's exact transform: I w is a round profile stretched along the minor
-axis, so with s = r / R2 and q = R2 x (frequency in the round frame),
+axis, so with s = r / r_outer and q = r_outer x (frequency in the round
+frame),
 
-    FT = 2 pi R2^2 (1 - ellip) int_0^1 I(R2 s) w(R2 s) J0(2 pi q s) s ds,
+    FT = 2 pi r_outer^2 (1 - ellip)
+         x int_0^1 I(r_outer s) w(r_outer s) J0(2 pi q s) s ds,
 
 and J0(2 pi q_i s_j) on fixed grids of q and s is a constant matrix: the
 transform of any profile is one matrix-vector product.
@@ -40,7 +42,7 @@ from .submodels import elliptical_radius
 
 
 def largest_core(ellip_max, core_min=4., cap=24., fade_width=20.):
-    """ The largest R2 (major-axis pixels) of AutoRenderer.radii for
+    """ The largest r_outer (major-axis pixels) of AutoRenderer.radii for
     ellip <= ellip_max, for any r_eff. """
     return max(core_min / (1 - ellip_max), cap) + fade_width / (1 - ellip_max)
 
@@ -56,13 +58,14 @@ class AutoRenderer:
         Gives the pixel grid, padding and FFT shape. The FFT grid must hold
         the largest core anywhere in the image (see ImageModel).
 
-    R_max : float
-        The largest R2 the fit can need (see largest_core).
+    r_max : float
+        The largest r_outer the fit can need (see largest_core).
 
     core_min, core_reff, cap, fade_width : float
-        The core: R1 = max(core_min / (1 - ellip), min(core_reff r_eff,
-        cap)), R2 = R1 + fade_width / (1 - ellip), in major-axis pixels
-        (core_min and fade_width are minor-axis pixels).
+        The core: r_inner = max(core_min / (1 - ellip),
+        min(core_reff r_eff, cap)), r_outer = r_inner + fade_width /
+        (1 - ellip), in major-axis pixels (core_min and fade_width are
+        minor-axis pixels).
 
     gl_image, gl_pad : int
         Gauss-Legendre points per pixel axis for the rest, in the image and
@@ -72,7 +75,7 @@ class AutoRenderer:
         Step of the q grid of the core's transform.
     """
 
-    def __init__(self, image_model, R_max, core_min=4., core_reff=8.,
+    def __init__(self, image_model, r_max, core_min=4., core_reff=8.,
                  cap=24., fade_width=20., gl_image=3, gl_pad=2, dq=0.02):
 
         im = image_model
@@ -92,22 +95,22 @@ class AutoRenderer:
 
         # q from -3 dq (J0 is even), so that interpolation near q = 0 has
         # points on both sides; the frequencies reach sqrt(2) / 2
-        q = np.arange(-3 * dq, 0.71 * R_max + 8 * dq, dq)
+        q = np.arange(-3 * dq, 0.71 * r_max + 8 * dq, dq)
         self.s = torch.tensor(s, dtype=dt, device=device)
         self.sw = torch.tensor(s * ws, dtype=dt, device=device)
-        self.J = torch.tensor(j0(2 * np.pi * q[:, None] * s[None, :]),
-                              dtype=dt, device=device)
+        self.j0_matrix = torch.tensor(
+            j0(2 * np.pi * q[:, None] * s[None, :]), dtype=dt, device=device)
 
         # Frequencies of the FFT grid and the pixel box
-        Ny, Nx = im.fft_shape
-        self.fy = torch.fft.fftfreq(Ny, dtype=dt, device=device)[:, None]
-        self.fx = torch.fft.rfftfreq(Nx, dtype=dt, device=device)[None, :]
+        ny, nx = im.fft_shape
+        self.fy = torch.fft.fftfreq(ny, dtype=dt, device=device)[:, None]
+        self.fx = torch.fft.rfftfreq(nx, dtype=dt, device=device)[None, :]
         self.box = torch.sinc(self.fy) * torch.sinc(self.fx)
 
         # Gauss-Legendre points: per image pixel and per padding pixel
-        p, H, W = im.pad, im.H, im.W
+        p, height, width = im.pad, im.height, im.width
         inside = torch.zeros_like(im.base_xgrid, dtype=torch.bool)
-        inside[p:p + H, p:p + W] = True
+        inside[p:p + height, p:p + width] = True
         self.inside = inside.reshape(-1)
         self.gl = [self._gl_points(k, dt, device) for k in (gl_image, gl_pad)]
 
@@ -122,24 +125,25 @@ class AutoRenderer:
                 for v in (dx, dy, w)]
 
     def radii(self, model):
-        """ R1 and R2 of the core in each filter (see AutoRenderer). """
+        """ r_inner and r_outer of the core in each filter (see
+        AutoRenderer). """
         m = self.core_min / (1 - model.ellip)
-        R1 = torch.maximum(m, torch.clamp(self.core_reff * model.r_eff,
-                                          max=self.cap))
-        return R1, R1 + self.fade_width / (1 - model.ellip)
+        r_inner = torch.maximum(m, torch.clamp(self.core_reff * model.r_eff,
+                                               max=self.cap))
+        return r_inner, r_inner + self.fade_width / (1 - model.ellip)
 
     @staticmethod
-    def taper(r, R1, R2):
-        """ 1 inside R1, 0 outside R2: a step at the midpoint smoothed by a
-        Gaussian of sigma (R2 - R1) / 12 (the jumps left at R1 and R2 are
-        2e-9). """
-        t = torch.clamp((r - R1) / (R2 - R1), 0, 1)
+    def taper(r, r_inner, r_outer):
+        """ 1 inside r_inner, 0 outside r_outer: a step at the midpoint
+        smoothed by a Gaussian of sigma (r_outer - r_inner) / 12 (the jumps
+        left at r_inner and r_outer are 2e-9). """
+        t = torch.clamp((r - r_inner) / (r_outer - r_inner), 0, 1)
         return 0.5 * torch.erfc((t - 0.5) * 12 / 2 ** 0.5)
 
-    def rest(self, model, R1=None, R2=None):
+    def rest(self, model, r_inner=None, r_outer=None):
         """ Pixel integrals of the model times (1 - w) over the padded
         grid, with Gauss-Legendre points (w = 0, and the model's evaluate
-        method, if R1 is None). """
+        method, if r_inner is None). """
 
         im = self.image_model
         nf = model.params.shape[0]
@@ -149,20 +153,21 @@ class AutoRenderer:
         for sel, (dx, dy, w) in zip((self.inside, ~self.inside), self.gl):
             x = (xs[sel].reshape(-1, 1) + dx).unsqueeze(0).expand(nf, -1, -1)
             y = (ys[sel].reshape(-1, 1) + dy).unsqueeze(0).expand(nf, -1, -1)
-            if R1 is None:
+            if r_inner is None:
                 values = model.evaluate(x, y)
             else:
-                # I (1 - w), with the radius computed once. Inside R1,
-                # 1 - w = 0, so r is raised to R1 there (keeping the radial
-                # profile and its gradient finite at the centre)
+                # I (1 - w), with the radius computed once. Inside
+                # r_inner, 1 - w = 0, so r is raised to r_inner there
+                # (keeping the radial profile and its gradient finite at
+                # the centre)
                 r = elliptical_radius(model, x, y)
-                r = torch.maximum(r, R1[:, None, None])
-                # The (slow) taper only inside R2
-                near = r < R2[:, None, None]
-                r1 = R1[:, None, None].expand_as(r)[near]
-                r2 = R2[:, None, None].expand_as(r)[near]
+                r = torch.maximum(r, r_inner[:, None, None])
+                # The (slow) taper only inside r_outer
+                near = r < r_outer[:, None, None]
+                r_in = r_inner[:, None, None].expand_as(r)[near]
+                r_out = r_outer[:, None, None].expand_as(r)[near]
                 outer = torch.ones_like(r).masked_scatter(
-                    near, 1 - self.taper(r[near], r1, r2))
+                    near, 1 - self.taper(r[near], r_in, r_out))
                 values = model.radial(r) * outer
             parts.append(torch.sum(values * w, dim=2))
 
@@ -173,7 +178,7 @@ class AutoRenderer:
         out = out.index_copy(1, torch.nonzero(~self.inside)[:, 0], parts[1])
         return out.reshape(nf, *im.base_xgrid.shape)
 
-    def core(self, model, R1, R2):
+    def core(self, model, r_inner, r_outer):
         """ Exact Fourier transform of the core, I w, on the FFT grid
         (pixel box included), relative to pixel [0, 0] of the padded
         grid. """
@@ -181,14 +186,15 @@ class AutoRenderer:
         ellip = model.ellip[:, None, None]
 
         # The radial integral on the q grid, for each filter
-        r = R2[:, None] * self.s
-        profile = model.radial(r) * self.taper(r, R1[:, None], R2[:, None])
-        nq = int(0.71 * float(R2.detach().max()) / self.dq) + 10
-        if nq > len(self.J):
+        r = r_outer[:, None] * self.s
+        profile = model.radial(r) * self.taper(r, r_inner[:, None],
+                                               r_outer[:, None])
+        nq = int(0.71 * float(r_outer.detach().max()) / self.dq) + 10
+        if nq > len(self.j0_matrix):
             raise ValueError("The core is larger than the FFT grid allows: "
                              "an ellipticity above the ellip_max of the "
                              "ImageModel?")
-        g = (profile * self.sw) @ self.J[:nq].T
+        g = (profile * self.sw) @ self.j0_matrix[:nq].T
 
         # q at each frequency of the FFT grid (clamped above 0, so that the
         # gradient of sqrt stays finite at the zero frequency)
@@ -199,7 +205,7 @@ class AutoRenderer:
         q = torch.sqrt(torch.clamp(q2, min=1e-300))
 
         # g at those q, by cubic Lagrange interpolation
-        u = R2[:, None, None] * q / self.dq + 3
+        u = r_outer[:, None, None] * q / self.dq + 3
         i = torch.floor(u).long()
         t = u - i
 
@@ -212,8 +218,8 @@ class AutoRenderer:
               - (t + 1) * t * (t - 2) / 2 * at(1)
               + (t + 1) * t * (t - 1) / 6 * at(2))
 
-        R2 = R2[:, None, None]
-        return (2 * torch.pi * R2 ** 2 * (1 - ellip) * gq * self.box
+        r_outer = r_outer[:, None, None]
+        return (2 * torch.pi * r_outer ** 2 * (1 - ellip) * gq * self.box
                 * self.shift(model))
 
     def shift(self, model):
@@ -236,6 +242,7 @@ class AutoRenderer:
         if not hasattr(model, 'radial'):
             return torch.fft.rfft2(self.rest(model), s=fft_shape)
 
-        R1, R2 = self.radii(model)
-        return (torch.fft.rfft2(self.rest(model, R1, R2), s=fft_shape)
-                + self.core(model, R1, R2))
+        r_inner, r_outer = self.radii(model)
+        rest = self.rest(model, r_inner, r_outer)
+        return (torch.fft.rfft2(rest, s=fft_shape)
+                + self.core(model, r_inner, r_outer))

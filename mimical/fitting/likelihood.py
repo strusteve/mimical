@@ -3,7 +3,7 @@ import torch
 
 
 class Likelihood:
-    """ Likelihood methods for mimical.fit (fit inherits from this class).
+    """ Likelihood methods for mimical.Fit (Fit inherits from this class).
 
     One torch implementation, log_likelihood(theta), is shared by:
 
@@ -127,16 +127,16 @@ class Likelihood:
             return None
 
         ny, nx = r.shape
-        Lx = self._correlation_cholesky(nx, w)
-        Ly = Lx if ny == nx else self._correlation_cholesky(ny, w)
+        lx = self._correlation_cholesky(nx, w)
+        ly = lx if ny == nx else self._correlation_cholesky(ny, w)
 
         # Standardise, then whiten along both axes
-        V = torch.linalg.solve_triangular(Ly, r / sig, upper=False)
-        V = torch.linalg.solve_triangular(Lx, V.T, upper=False).T
-        chisq = torch.sum(V**2)
+        v = torch.linalg.solve_triangular(ly, r / sig, upper=False)
+        v = torch.linalg.solve_triangular(lx, v.T, upper=False).T
+        chisq = torch.sum(v**2)
 
-        logdet = (2.0 * nx * torch.sum(torch.log(torch.diagonal(Ly)))
-                  + 2.0 * ny * torch.sum(torch.log(torch.diagonal(Lx))))
+        logdet = (2.0 * nx * torch.sum(torch.log(torch.diagonal(ly)))
+                  + 2.0 * ny * torch.sum(torch.log(torch.diagonal(lx))))
         return chisq, logdet
 
     def log_likelihood(self, theta):

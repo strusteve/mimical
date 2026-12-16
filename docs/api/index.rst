@@ -1,33 +1,15 @@
 API reference
 =============
 
-Fitting
--------
+Every module, class and function in Mimical, generated from the docstrings.
+The most commonly used objects are also available from the top-level
+``mimical`` package: ``mimical.Fit``, ``mimical.FitCatalogue``,
+``mimical.Sersic``, ``mimical.Point``, ``mimical.Kernels`` and the prior
+classes.
 
-.. autoclass:: mimical.fit
-   :members: run, run_nested, run_nuts, save_output, save_catalogue, save_model, save_plots
+.. autosummary::
+   :toctree: generated
+   :recursive:
 
-.. autoclass:: mimical.fitCatalogue
-   :members: run
+   mimical
 
-Submodels
----------
-
-.. autoclass:: mimical.Sersic
-   :members: evaluate, radial
-
-.. autoclass:: mimical.Point
-   :members: evaluate, transform
-
-.. autoclass:: mimical.ImageModel
-
-.. autoclass:: mimical.Kernels
-   :members:
-
-.. autofunction:: mimical.remove_noise_floor
-
-Priors
-------
-
-.. automodule:: mimical.priors.distributions
-   :members:

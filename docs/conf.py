@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.abspath(".."))
 project = "Mimical"
 author = "Struan Stevenson"
 copyright = "2026, Struan Stevenson"
-release = "0.10.0"
+release = "0.11.0"
 
 extensions = [
     "sphinx.ext.autodoc",
@@ -17,7 +17,9 @@ extensions = [
 ]
 
 autodoc_member_order = "bysource"
-autodoc_default_options = {"members": True, "undoc-members": False}
+autosummary_generate = True
+templates_path = ["_templates"]
+autodoc_default_options = {"undoc-members": False}
 napoleon_numpy_docstring = True
 napoleon_google_docstring = False
 

@@ -5,9 +5,9 @@ from mimical import Uniform, Normal
 
 id = '0'
 
-image = [np.load(f'file_to_image.npy')]
+image = [np.load('file_to_image.npy')]
 
-psf = [np.load(f'file_to_psf.npy')]
+psf = [np.load('file_to_psf.npy')]
 
 filt_list = ['file_to_filter_curve.dat']
 
@@ -30,6 +30,6 @@ mimical_prior['rms'] = Uniform(0, 1)
 mimical_prior['counts_per_flux'] = 1e6
 mimical_prior['correlation_width'] = 1.  # ignored by Kernels.independent
 
-fit = mimical.fit(str(id), image, filt_list, psf, mimical_prior)
+fit = mimical.Fit(str(id), image, filt_list, psf, mimical_prior)
 fit.run('nested', verbose_sampler=True, corrkernel=mimical.Kernels.independent)
 fit.save_plots()
