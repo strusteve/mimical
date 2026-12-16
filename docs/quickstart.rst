@@ -41,9 +41,10 @@ A single-filter Sérsic fit:
     mimical_prior['correlation_width'] = 1.  # ignored by Kernels.independent
 
     fit = mimical.fit('0', image, filt_list, psf, mimical_prior)
-    fit.run('nautilus', corrkernel=mimical.Kernels.independent)
+    fit.run('nested', corrkernel=mimical.Kernels.independent)
     fit.save_plots()
 
-``fit.run`` takes the sampler name, ``'nautilus'`` or ``'nuts'``; see
+``fit.run`` takes the sampler, ``'nested'`` (nested sampling) or ``'nuts'``
+(No-U-Turn sampling); see
 :doc:`fitting` for the options. Both samplers save the posterior in the same
 format, so ``fit.save_output()`` and ``fit.save_plots()`` work after either.

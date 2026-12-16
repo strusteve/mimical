@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mimical"
-version = "0.9.9.1"
+version = "0.10.0"
 description = "Intensity modelling for multiply-imaged objects"
 readme = { file = "README.rst", content-type = "text/x-rst" }
 authors = [{ name = "Struan Stevenson", email = "struan.stevenson@ed.ac.uk" }]

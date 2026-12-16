@@ -166,7 +166,7 @@ class Rotator(object):
         gradient with respect to the angle, and overlap weighting is kinked
         in the angle (most strongly at multiples of 90 degrees). It also
         blurs the image by a pixel box. Use 'fourier' instead; with psf_pa
-        fixed, or with nautilus, any method works.
+        fixed, or with nested sampling, any method works.
         """
 
         # Pixel coordinates of the output images, and the index of each image

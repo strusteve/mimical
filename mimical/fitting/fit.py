@@ -22,7 +22,7 @@ from ..models.imagemodel import ImageModel
 from ..models import Kernels
 from ..models.psf import remove_noise_floor
 from .likelihood import Likelihood
-from .sampler import nautilus, nuts
+from .sampler import nested, nuts
 
 torch.set_default_dtype(torch.float64)
 dir_path = os.getcwd()
@@ -246,7 +246,7 @@ class fit(Likelihood):
         self.rank = rank
 
         # Likelihood calls, for clearing the MPS memory cache (see
-        # Likelihood.nautilus_log_likelihood)
+        # Likelihood.nested_log_likelihood)
         self.calls = 0
         self.last_cache_clear = -10
 
@@ -257,8 +257,8 @@ class fit(Likelihood):
                     rotmethod='bicubic', corrkernel=Kernels.matern52,
                     dt=torch.float64, core_cap=24., core_fade_width=20.):
         """ Build the image model and likelihood settings used by
-        nautilus_log_likelihood and nuts_log_posterior. Called by
-        run_nautilus() and run_nuts(). Use oversample='auto' and
+        nested_log_likelihood and nuts_log_posterior. Called by
+        run_nested() and run_nuts(). Use oversample='auto' and
         rotmethod='bicubic' or 'fourier' for a smooth, differentiable
         model. """
 
@@ -329,28 +329,28 @@ class fit(Likelihood):
         return max(ellip_max, 1e-3)
 
     def run(self, sampler, **kwargs):
-        """ Fit with sampler='nautilus' (see run_nautilus) or 'nuts' (see
-        run_nuts); kwargs are passed on to that method. """
+        """ Fit with sampler='nested' (nested sampling, see run_nested)
+        or 'nuts' (No-U-Turn sampling, see run_nuts); kwargs are passed on to that method. """
 
-        if sampler not in ('nautilus', 'nuts'):
-            raise ValueError("sampler must be 'nautilus' or 'nuts'.")
+        if sampler not in ('nested', 'nuts'):
+            raise ValueError("sampler must be 'nested' or 'nuts'.")
         getattr(self, f"run_{sampler}")(**kwargs)
 
-    def run_nautilus(self, n_live=1000, pool=None, oversample='auto',
-                     oversample_bl=None, oversample_radii=None,
-                     model_device=torch.device('cpu'),
-                     verbose=True, verbose_sampler=True,
-                     timeout=np.inf, rotmethod='bicubic',
-                     corrkernel=Kernels.matern52, dt=torch.float64,
-                     core_cap=24., core_fade_width=20.):
-        """ Sample the posterior with the Nautilus nested sampler and save
+    def run_nested(self, n_live=1000, pool=None, oversample='auto',
+                   oversample_bl=None, oversample_radii=None,
+                   model_device=torch.device('cpu'),
+                   verbose=True, verbose_sampler=True,
+                   timeout=np.inf, rotmethod='bicubic',
+                   corrkernel=Kernels.matern52, dt=torch.float64,
+                   core_cap=24., core_fade_width=20.):
+        """ Sample the posterior with nested sampling and save
         results. See run_nuts for the gradient-based alternative.
 
         Parameters
         ----------
 
         n_live : int
-            Number of live points in nested sampling algorithm.
+            Number of live points for nested sampling.
 
         pool : none or int
             Number of cores to parallelise likelihood calculations to.
@@ -379,7 +379,7 @@ class fit(Likelihood):
             Display Mimical fitting configuration and results.
 
         verbose_sampler : bool
-            Whether or not to have verbose output from the Nautilus sampler.
+            Whether or not to have verbose output from the nested sampler.
 
         timeout : float
             Maximum sampling time in minutes (default no limit).
@@ -428,14 +428,14 @@ class fit(Likelihood):
 
             t0 = time.time()
             (self.success, self.raw_points, self.raw_log_w,
-             self.raw_log_l) = nautilus(
-                self.phandler.sampler_prior, self.nautilus_log_likelihood,
+             self.raw_log_l) = nested(
+                self.phandler.sampler_prior, self.nested_log_likelihood,
                 self.phandler.ndim, n_live=n_live, pool=pool,
                 timeout=timeout, verbose=verbose_sampler)
             self.sampling_time = (time.time() - t0) / 60
 
             # Save the complete weighted posterior
-            self._save_posterior(posterior_path, {'SAMPLER': 'NAUTILUS'})
+            self._save_posterior(posterior_path, {'SAMPLER': 'NESTED'})
 
         self._finalise_posterior(posterior_path, terminal)
 
@@ -448,9 +448,9 @@ class fit(Likelihood):
                  n_init=16, init_steps=200, dense_mass=False,
                  init_mass=True, target_accept_prob=0.8, max_tree_depth=10,
                  seed=None, verbose=True, verbose_sampler=True):
-        """ Sample the posterior with the No-U-Turn Sampler (Pyro), using
+        """ Sample the posterior with the No-U-Turn sampling, using
         gradients of nuts_log_posterior. Results are saved and
-        post-processed in the same format as run_nautilus(), so
+        post-processed in the same format as run_nested(), so
         save_output() works unchanged.
 
         Parameters
@@ -467,7 +467,7 @@ class fit(Likelihood):
             per gradient for a 101 px PSF, against <1 ms.
 
         core_cap, core_fade_width : float
-            Size of the core for the 'auto' method (see run_nautilus).
+            Size of the core for the 'auto' method (see run_nested).
 
         model_device, dt : torch.device, torch.dtype
             Device and precision the model images are rendered in; the
@@ -476,8 +476,6 @@ class fit(Likelihood):
             most and gradients by ~1e-4 relative, with no measurable
             change to the posterior; on the CPU it is ~1.4x faster for one
             process and up to ~2x across many with several bands.
-            torch.device('mps') needs torch.float32 and is fastest for a
-            single fit, but is shared by every process on the machine.
 
         n_init, init_steps : int
             Number of random starts, and L-BFGS iterations from each, used

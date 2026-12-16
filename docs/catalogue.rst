@@ -15,7 +15,7 @@ functions that load the data for a given ID:
 
     cat = mimical.fitCatalogue('run1', id_list, load_images, load_filt_list,
                                load_psfs, load_mimical_prior)
-    cat.run('nautilus', n_live=500)
+    cat.run('nested', n_live=500)
 
 Extra keyword arguments to ``fitCatalogue`` are passed to
 :class:`mimical.fit`; those to ``run`` are passed to ``fit.run``.

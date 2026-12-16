@@ -15,9 +15,7 @@ To install from source:
     cd mimical
     pip install -e .
 
-Dependencies (installed automatically): numpy, torch, astropy, rich, scipy,
-matplotlib, nautilus-sampler, pandas, corner, shapely and pyro-ppl.
-Catalogue fitting in parallel additionally needs ``mpi4py``, and cleaning
+Dependencies are installed automatically. Catalogue fitting in parallel additionally needs ``mpi4py``, and cleaning
 images with ``se_clean=True`` needs SourceExtractor available as ``sex``.
 
 .. note::

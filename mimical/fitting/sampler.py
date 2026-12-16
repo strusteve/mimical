@@ -9,8 +9,8 @@ import torch
 from nautilus import Sampler
 
 
-def nautilus(prior, log_like, ndim, n_live=1000, pool=None,
-             timeout=np.inf, verbose=True):
+def nested(prior, log_like, ndim, n_live=1000, pool=None,
+           timeout=np.inf, verbose=True):
     """ Nested sampling with Nautilus.
 
     prior maps a point in the unit cube to sampler parameters, and log_like

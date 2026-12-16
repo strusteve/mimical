@@ -97,8 +97,8 @@ class fitCatalogue(object):
         ----------
 
         sampler : str
-            'nautilus' or 'nuts', passed to fit.run with run_kwargs
-            (see fit.run_nautilus and fit.run_nuts for the options).
+            'nested' or 'nuts', passed to fit.run with run_kwargs
+            (see fit.run_nested and fit.run_nuts for the options).
 
         verbose : bool
             Display catalogue fitting information and progress.
@@ -108,8 +108,8 @@ class fitCatalogue(object):
             Ignored during parallel catalogue fitting.
         """
 
-        if sampler not in ('nautilus', 'nuts'):
-            raise ValueError("sampler must be 'nautilus' or 'nuts'.")
+        if sampler not in ('nested', 'nuts'):
+            raise ValueError("sampler must be 'nested' or 'nuts'.")
 
         terminal = Terminal(enabled=verbose and rank == 0)
 

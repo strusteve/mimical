@@ -7,7 +7,7 @@ class Likelihood:
 
     One torch implementation, log_likelihood(theta), is shared by:
 
-        nautilus_log_likelihood(theta) : float, no gradients (Nautilus)
+        nested_log_likelihood(theta)   : float, no gradients (nested sampling)
         nuts_log_posterior(z)          : differentiable posterior (NUTS)
         chi_squared(theta)             : chi-square for the output catalogue
 
@@ -157,8 +157,8 @@ class Likelihood:
 
         return total
 
-    def nautilus_log_likelihood(self, theta):
-        """ Log-likelihood as a float, without gradients (for Nautilus). """
+    def nested_log_likelihood(self, theta):
+        """ Log-likelihood as a float, without gradients (for nested sampling). """
 
         with torch.no_grad():
             total_like = float(self.log_likelihood(

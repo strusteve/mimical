@@ -20,12 +20,12 @@ Setting up a fit
 Running
 -------
 
-``fit.run(sampler, **kwargs)`` with ``sampler`` ``'nautilus'`` or ``'nuts'``
-passes the keyword arguments on to :meth:`mimical.fit.run_nautilus` or
-:meth:`mimical.fit.run_nuts`.
+``fit.run(sampler, **kwargs)`` with ``sampler`` ``'nested'`` (nested
+sampling) or ``'nuts'`` (No-U-Turn sampling) passes the keyword arguments on
+to :meth:`mimical.fit.run_nested` or :meth:`mimical.fit.run_nuts`.
 
-Nested sampling (``run_nautilus``)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Nested sampling (``run_nested``)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 * ``n_live = 1000``: live points.
 * ``pool = None``: number of cores for likelihood calls.
@@ -36,7 +36,8 @@ Nested sampling (``run_nautilus``)
 * ``oversample_radii = None``: increasing outer radii (pixels) of annuli
   about each source centre, e.g. ``oversample=[20, 5]``,
   ``oversample_radii=[3, 10]``.
-* ``gpu_acceleration = False``: generate models on the GPU.
+* ``model_device = torch.device('cpu')``, ``dt = torch.float64``: device and
+  precision the model images are rendered in (see :doc:`parallelisation`).
 * ``timeout = np.inf``: time limit in minutes.
 * ``rotmethod = 'bicubic'``: PSF rotation, one of ``'bilinear'``,
   ``'bicubic'``, ``'fourier'`` (exact for Nyquist-sampled PSFs, slower) or
@@ -47,14 +48,15 @@ Nested sampling (``run_nautilus``)
 * ``core_cap = 24``, ``core_fade_width = 20``: core size for
   ``oversample='auto'``.
 
-No-U-Turn Sampler (``run_nuts``)
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+No-U-Turn sampling (``run_nuts``)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 * ``num_samples = 1000``, ``warmup_steps = 500``.
 * ``oversample = 'auto'`` or ``None`` only (the model must be smooth in its
   parameters); a PSF is required.
 * ``rotmethod = 'bicubic'``: ``'bicubic'`` and ``'fourier'`` have smooth
   gradients in the PSF angle.
+* ``model_device``, ``dt``: as for ``run_nested``.
 * ``dense_mass = False``: adapt a dense mass matrix.
 * ``init_mass = True``: initialise the mass matrix from the posterior
   curvature at the starting point.

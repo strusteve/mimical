@@ -5,7 +5,7 @@ Fitting
 -------
 
 .. autoclass:: mimical.fit
-   :members: run, run_nautilus, run_nuts, save_output, save_catalogue, save_model, save_plots
+   :members: run, run_nested, run_nuts, save_output, save_catalogue, save_model, save_plots
 
 .. autoclass:: mimical.fitCatalogue
    :members: run

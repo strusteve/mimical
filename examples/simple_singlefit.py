@@ -31,5 +31,5 @@ mimical_prior['counts_per_flux'] = 1e6
 mimical_prior['correlation_width'] = 1.  # ignored by Kernels.independent
 
 fit = mimical.fit(str(id), image, filt_list, psf, mimical_prior)
-fit.run('nautilus', verbose_sampler=True, corrkernel=mimical.Kernels.independent)
+fit.run('nested', verbose_sampler=True, corrkernel=mimical.Kernels.independent)
 fit.save_plots()

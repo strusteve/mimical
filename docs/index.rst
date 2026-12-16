@@ -5,8 +5,8 @@ Mimical
 **C**\elesti\ **A**\l **L**\ight) is an intensity-modelling code optimised for
 multiply imaged objects. It infers the parameters of two-dimensional light
 models in many images and filters at once, by nested sampling
-(`Nautilus <https://nautilus-sampler.readthedocs.io>`_) or the No-U-Turn
-Sampler.
+(with `Nautilus <https://nautilus-sampler.readthedocs.io>`_) or No-U-Turn
+sampling (with `Pyro <https://pyro.ai>`_).
 
 * Sérsic and point-source submodels, and a simple interface for your own.
 * Polynomial or power-law wavelength dependence of any parameter, to limit

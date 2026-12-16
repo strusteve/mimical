@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.abspath(".."))
 project = "Mimical"
 author = "Struan Stevenson"
 copyright = "2026, Struan Stevenson"
-release = "0.9.9.0"
+release = "0.10.0"
 
 extensions = [
     "sphinx.ext.autodoc",
