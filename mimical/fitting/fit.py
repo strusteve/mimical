@@ -331,7 +331,8 @@ class fit(Likelihood):
 
     def run(self, sampler, **kwargs):
         """ Fit with sampler='nested' (nested sampling, see run_nested)
-        or 'nuts' (No-U-Turn sampling, see run_nuts); kwargs are passed on to that method. """
+        or 'nuts' (No-U-Turn sampling, see run_nuts); kwargs are passed
+        on to that method. """
 
         if sampler not in ('nested', 'nuts'):
             raise ValueError("sampler must be 'nested' or 'nuts'.")
@@ -369,8 +370,9 @@ class fit(Likelihood):
 
         oversample_radii : list
             Outer radii (pixels, increasing) of the annuli about each
-            source's mean centre across filters, oversampled by the factors in oversample (a list
-            of the same length); the same in every filter.
+            source's mean centre across filters, oversampled by the
+            factors in oversample (a list of the same length); the same in
+            every filter.
 
         model_device, dt : torch.device, torch.dtype
             Device and precision the model images are rendered in (see
@@ -468,9 +470,10 @@ class fit(Likelihood):
 
         rotmethod : str
             PSF rotation; must be smooth in psf_pa, so 'bicubic' or
-            'fourier' (or a fixed psf_pa). 'fourier' is exact for Nyquist-sampled PSFs (errors ~1e-3 of
-            the peak, against ~3e-2 for bicubic) but costs ~20 ms per band
-            per gradient for a 101 px PSF, against <1 ms.
+            'fourier' (or a fixed psf_pa). 'fourier' is exact for
+            Nyquist-sampled PSFs (errors ~1e-3 of the peak, against ~3e-2
+            for bicubic) but costs ~20 ms per band per gradient for a
+            101 px PSF, against <1 ms.
 
         core_cap, core_fade_width : float
             Size of the core for the 'auto' method (see run_nested).
@@ -478,10 +481,11 @@ class fit(Likelihood):
         model_device, dt : torch.device, torch.dtype
             Device and precision the model images are rendered in; the
             likelihood is always evaluated in float64 on the CPU. Default
-            float64. torch.float32 changes the log likelihood by ~0.05 at
-            most and gradients by ~1e-4 relative, with no measurable
-            change to the posterior; on the CPU it is ~1.4x faster for one
-            process and up to ~2x across many with several bands.
+            float64. torch.float32 is ~1.7x faster on the CPU and is
+            required on MPS (Apple Silicon GPUs); it changes the model
+            images by ~1e-6 of their root-sum-square and the log
+            likelihood by ~1e-3, with no measurable change to the
+            posterior (see the GPU documentation).
 
         n_init, init_steps : int
             Number of random starts, and L-BFGS iterations from each, used
@@ -521,7 +525,8 @@ class fit(Likelihood):
 
         self.setup_model(oversample=oversample, oversample_bl=oversample_bl,
                          oversample_radii=oversample_radii,
-                         model_device=model_device, rotmethod=rotmethod, corrkernel=corrkernel, dt=dt,
+                         model_device=model_device, rotmethod=rotmethod,
+                         corrkernel=corrkernel, dt=dt,
                          core_cap=core_cap, core_fade_width=core_fade_width)
 
         # Load an existing posterior if there is one

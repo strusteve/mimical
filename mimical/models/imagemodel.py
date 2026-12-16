@@ -56,7 +56,8 @@ class ImageModel(object):
         Nyquist-sampled PSFs) or 'intersection' (pixel overlaps).
 
     device, dt : torch.device, torch.dtype
-        Device and precision of the rendering.
+        Device and precision of the rendering. Default float64; MPS
+        (Apple Silicon GPUs) needs torch.float32.
 
     pad : int or None
         Pixels added on every side of the image before convolution, so
@@ -95,6 +96,9 @@ class ImageModel(object):
                  dt=torch.float64, pad=None, ellip_max=0.8, core_cap=24.,
                  core_fade_width=20., psf_pixel_box=True, psf_taper=10):
 
+        if torch.device(device).type == 'mps' and dt == torch.float64:
+            raise ValueError("MPS (Apple Silicon GPUs) has no float64: "
+                             "pass dt=torch.float32 to render on MPS.")
         self.device = device
         self.dt = dt
         self.psf_pixel_box = psf_pixel_box
