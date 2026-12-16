@@ -19,6 +19,7 @@ from ..utils import get_segmaps
 from ..utils import dilute_segmaps
 from ..utils import Terminal
 from ..models.imagemodel import ImageModel
+from ..models.submodels import Point
 from ..models import Kernels
 from ..models.psf import remove_noise_floor
 from .likelihood import Likelihood
@@ -258,9 +259,9 @@ class fit(Likelihood):
                     dt=torch.float64, core_cap=24., core_fade_width=20.):
         """ Build the image model and likelihood settings used by
         nested_log_likelihood and nuts_log_posterior. Called by
-        run_nested() and run_nuts(). Use oversample='auto' and
-        rotmethod='bicubic' or 'fourier' for a smooth, differentiable
-        model. """
+        run_nested() and run_nuts(). For a differentiable model use
+        rotmethod='bicubic' or 'fourier', and oversample='auto' if there
+        are point sources. """
 
         self.corrkernel = corrkernel
 
@@ -368,7 +369,7 @@ class fit(Likelihood):
 
         oversample_radii : list
             Outer radii (pixels, increasing) of the annuli about each
-            source's centre oversampled by the factors in oversample (a list
+            source's mean centre across filters, oversampled by the factors in oversample (a list
             of the same length); the same in every filter.
 
         model_device, dt : torch.device, torch.dtype
@@ -440,7 +441,8 @@ class fit(Likelihood):
         self._finalise_posterior(posterior_path, terminal)
 
     def run_nuts(self, num_samples=1000, warmup_steps=500,
-                 oversample='auto', rotmethod='bicubic',
+                 oversample='auto', oversample_bl=None,
+                 oversample_radii=None, rotmethod='bicubic',
                  model_device=torch.device('cpu'),
                  corrkernel=Kernels.matern52, core_cap=24.,
                  core_fade_width=20.,
@@ -459,10 +461,14 @@ class fit(Likelihood):
         num_samples, warmup_steps : int
             Posterior samples to keep, and warm-up (adaptation) steps.
 
-        oversample, rotmethod :
-            Model rendering; must be smooth in the parameters, so 'auto'
-            (or None) and 'bicubic' or 'fourier' (or no PSF rotation).
-            'fourier' is exact for Nyquist-sampled PSFs (errors ~1e-3 of
+        oversample, oversample_bl, oversample_radii :
+            Pixel integration, as for run_nested. Point sources need
+            oversample='auto': the other methods put all their light in
+            the nearest pixel, which has no gradient in x_0 and y_0.
+
+        rotmethod : str
+            PSF rotation; must be smooth in psf_pa, so 'bicubic' or
+            'fourier' (or a fixed psf_pa). 'fourier' is exact for Nyquist-sampled PSFs (errors ~1e-3 of
             the peak, against ~3e-2 for bicubic) but costs ~20 ms per band
             per gradient for a 101 px PSF, against <1 ms.
 
@@ -494,9 +500,11 @@ class fit(Likelihood):
         target_accept_prob, max_tree_depth : NUTS settings.
         """
 
-        if oversample not in ('auto', None):
-            raise ValueError("NUTS needs a smooth model: use "
-                             "oversample='auto' or None.")
+        if oversample != 'auto' and any(isinstance(s, Point)
+                                        for s in self.submodels):
+            raise ValueError("NUTS needs oversample='auto' for point "
+                             "sources: the other methods have no gradient "
+                             "in their position.")
 
         terminal = Terminal(enabled=verbose)
         terminal.section(f"Mimical | NUTS setup for {self.id}",
@@ -511,8 +519,9 @@ class fit(Likelihood):
                           "Warm-up / samples": f"{warmup_steps} / "
                                                f"{num_samples}"})
 
-        self.setup_model(oversample=oversample, model_device=model_device,
-                         rotmethod=rotmethod, corrkernel=corrkernel, dt=dt,
+        self.setup_model(oversample=oversample, oversample_bl=oversample_bl,
+                         oversample_radii=oversample_radii,
+                         model_device=model_device, rotmethod=rotmethod, corrkernel=corrkernel, dt=dt,
                          core_cap=core_cap, core_fade_width=core_fade_width)
 
         # Load an existing posterior if there is one

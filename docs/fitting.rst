@@ -34,7 +34,7 @@ Nested sampling (``run_nested``)
   factors for the annuli in ``oversample_radii``, or ``None`` (pixel
   centres).
 * ``oversample_radii = None``: increasing outer radii (pixels) of annuli
-  about each source centre, e.g. ``oversample=[20, 5]``,
+  about each source's mean centre across filters, e.g. ``oversample=[20, 5]``,
   ``oversample_radii=[3, 10]``.
 * ``model_device = torch.device('cpu')``, ``dt = torch.float64``: device and
   precision the model images are rendered in (see :doc:`parallelisation`).
@@ -52,8 +52,10 @@ No-U-Turn sampling (``run_nuts``)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 * ``num_samples = 1000``, ``warmup_steps = 500``.
-* ``oversample = 'auto'`` or ``None`` only (the model must be smooth in its
-  parameters); a PSF is required.
+* ``oversample``, ``oversample_bl``, ``oversample_radii``: as for
+  ``run_nested``. Point sources need ``oversample='auto'``: the other methods
+  put all their light in the nearest pixel, so they have no gradient in
+  position.
 * ``rotmethod = 'bicubic'``: ``'bicubic'`` and ``'fourier'`` have smooth
   gradients in the PSF angle.
 * ``model_device``, ``dt``: as for ``run_nested``.

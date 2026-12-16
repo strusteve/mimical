@@ -38,8 +38,9 @@ class ImageModel(object):
         every parameter, and needs a PSF. An integer
         oversamples by that factor (the whole image, or a centred window of
         length oversample_bl), a list of integer factors oversamples the
-        annuli of oversample_radii about each submodel's centre (the same
-        in every filter), and None samples pixel centres.
+        annuli of oversample_radii about each submodel's mean centre across
+        filters (the same annuli in every filter), and None samples pixel
+        centres.
 
     oversample_bl : int
         Length of centred square in which to oversample.
@@ -356,12 +357,14 @@ class ImageModel(object):
         oversample_radii[0] by oversample[0], those between
         oversample_radii[0] and oversample_radii[1] by oversample[1], and so
         on, and pixel centres beyond the last radius. The same annuli are
-        used in every filter, about the centre nearest each pixel. """
+        used in every filter, about the submodel's mean centre across
+        filters. """
 
-        # Distance of each pixel from the centre, nearest across filters
-        r = torch.sqrt((self.base_xgrid - model.x_0[:, None, None]).square()
-                       + (self.base_ygrid - model.y_0[:, None, None]).square())
-        r = r.amin(dim=0)
+        # Distance of each pixel from the mean centre across filters (no
+        # gradient: it only chooses each pixel's factor)
+        with torch.no_grad():
+            r = torch.sqrt((self.base_xgrid - model.x_0.mean()).square()
+                           + (self.base_ygrid - model.y_0.mean()).square())
 
         radii = torch.as_tensor(oversample_radii, dtype=self.dt,
                                 device=self.device)
