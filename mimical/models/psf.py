@@ -1,0 +1,51 @@
+import numpy as np
+import torch
+
+
+def taper_edges(psf, width=10):
+    """ Taper a PSF stamp smoothly to zero over its outer `width` pixels
+    (a raised cosine on each side), then normalise it to sum to one.
+
+    Placing a compact source at a sub-pixel position needs the PSF between
+    its pixels, which the FFT interpolates. A stamp that stops abruptly
+    (an edge not at zero) gives faint, slowly fading ripples, which depend
+    on the FFT grid size (~1e-6 of a compact source's image for an edge at
+    ~2e-4 of the peak). Tapered smoothly to zero, the ripples vanish. psf
+    is a torch tensor (..., H, W).
+    """
+
+    def window(n):
+        d = torch.minimum(torch.arange(n), torch.arange(n).flip(0))
+        t = torch.clamp(d / width, max=1).to(psf.dtype)
+        return 0.5 * (1 - torch.cos(torch.pi * t))
+
+    out = psf * window(psf.shape[-2])[:, None] * window(psf.shape[-1])[None, :]
+    return out / out.sum(dim=(-2, -1), keepdim=True)
+
+
+def remove_noise_floor(psf, cutoff):
+    """ Remove a PSF's power above the telescope's diffraction limit.
+
+    An optical PSF has no power at spatial frequencies above D / lambda
+    (D the telescope diameter); the pixel average only multiplies its
+    Fourier transform by a sinc, so it adds none either. Empirical PSFs
+    still have a small floor up there (noise and resampling artefacts),
+    which has no defined value between pixels: it makes sub-pixel shifts
+    and rotations of the PSF ambiguous, which matters for bright compact
+    sources. This keeps the frequencies below the cutoff, tapers smoothly
+    to zero at 1.2 times the cutoff, and removes the rest.
+
+    cutoff is in cycles per pixel: D x (pixel scale in radians) / lambda.
+    For JWST (D = 6.5 m) with 0.03" pixels, 0.945 / lambda in microns,
+    e.g. 0.265 for F356W at its pivot wavelength. The taper to 1.2 times
+    the cutoff keeps the light from the blue edge of a wide filter.
+    Needs the PSF to be Nyquist sampled (cutoff below 0.5).
+    """
+
+    fy = np.fft.fftfreq(psf.shape[0])[:, None]
+    fx = np.fft.fftfreq(psf.shape[1])[None, :]
+    t = np.clip((np.hypot(fx, fy) - cutoff) / (0.2 * cutoff), 0, 1)
+    weight = 0.5 * (1 + np.cos(np.pi * t))
+    shifted = np.fft.ifftshift(psf)
+    out = np.fft.fftshift(np.real(np.fft.ifft2(np.fft.fft2(shifted) * weight)))
+    return out / out.sum()

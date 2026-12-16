@@ -1,557 +1,275 @@
 import numpy as np
+import torch
 import matplotlib.pyplot as plt
-import os
-from .prior_relationships import polynomial, powerlaw
+from .prior_relationships import (polynomial, polynomial_values,
+                                  powerlaw, powerlaw_values)
+from .distributions import check_prior
 
-dir_path = os.getcwd()
+
+class PriorStep(object):
+    """ One model column of a compiled Mimical prior.
+
+    theta_kind : 'prior' (fitted priors in data), 'fixed' (constants in
+        data), 'polynomial' or 'power-law' (fitted relationship; data is the
+        relationship tuple).
+    col_kind : 'broadcast' (one theta entry for all filters), 'identity'
+        (one per filter), 'polynomial' or 'power-law' (coefficients
+        evaluated at each filter wavelength).
+    """
+
+    def __init__(self, theta_kind, data, col_kind, nf, wavs):
+        self.theta_kind, self.data = theta_kind, data
+        self.col_kind, self.nf, self.wavs = col_kind, nf, wavs
+
+        if col_kind == 'broadcast':
+            self.n_theta = 1
+        elif col_kind == 'identity':
+            self.n_theta = nf
+        elif col_kind == 'polynomial':
+            order = data[2] if theta_kind == 'polynomial' else len(data) - 1
+            self.n_theta = order + 1
+        else:
+            self.n_theta = 3
+
+        if theta_kind == 'prior':
+            self.n_u = len(data)
+        elif theta_kind == 'fixed':
+            self.n_u = 0
+        else:
+            self.n_u = self.n_theta
+
+    def to_theta(self, u):
+        """ Unit-cube values for this column -> its theta entries. """
+        if self.theta_kind == 'prior':
+            return torch.stack([p(u[i]) for i, p in enumerate(self.data)])
+        if self.theta_kind == 'fixed':
+            return torch.tensor(self.data, dtype=u.dtype)
+        if self.theta_kind == 'polynomial':
+            return polynomial(u, self.data[0], self.data[2], self.wavs)
+        return powerlaw(u, self.data[0], self.data[2], self.wavs)
+
+    def to_col(self, t):
+        """ Theta entries for this column -> value in each filter. """
+        if self.col_kind == 'broadcast':
+            return t[0].expand(self.nf)
+        if self.col_kind == 'identity':
+            return t
+        if self.col_kind == 'polynomial':
+            return polynomial_values(t, self.wavs)
+        return powerlaw_values(t, self.wavs)
 
 
 class priorHandler(object):
-    """ Contains the functionality for translating Mimical priors into  sampler
-    priors, and translating sampler samples into model parameters in each
-    filter.
+    """ Translates Mimical priors into sampler priors, and sampler
+    samples into model parameters in each filter.
 
     Parameters
     ----------
 
     mimical_prior : dict
-        The user specified prior which set out the priors for the model
-        parameters and passes information about whether to let these vary
-        for each filter or whether they follow an order-specified polynomial
-        relationship.
+        The user specified prior (without the submodels), in the order of
+        fit._ordered_prior. Each entry is a prior or fixed value for all
+        filters, one per filter, or a relationship with wavelength.
+
+    mimical_keys : list of str
+        Names of the model parameter columns, e.g. ['source_1:mag', ...,
+        'psf_pa', 'bg', ...].
 
     filter_names : list of str
         A list of filter names e.g., ['F356W', 'F444W', ...]
 
     wavs : 1darray
         A 1D array of effective wavelengths corresponding to each filter.
-
-    images : 3darray
-        3D image with slices for each filter.
-
-    runtag : str
-        A name for the mimical catalogue run.
-
-    id : str
-        An ID for the fitting run. Only really used for output files.
     """
 
-    def __init__(self, mimical_prior, mimical_keys, filter_names, wavs,
-                 images, runtag, id):
+    def __init__(self, mimical_prior, mimical_keys, filter_names, wavs):
         self.mimical_prior = mimical_prior
+        self.validate_priors()
         self.mimical_keys = mimical_keys
         self.filter_names = filter_names
         self.wavs = wavs
-        self.nsources, self.nparam, self.ndim, \
-            self.keys, self.smask = self.calculate_dimensionality()
-        self.images = images
-        self.runtag = runtag
-        self.id = id
+        self._steps, self.n_params_per_source = self._compile()
+        self.nparam, self.ndim, self.keys, self.smask = \
+            self.calculate_dimensionality()
 
         if np.any(np.diff(self.wavs) <= 0):
             raise ValueError("Wavelengths must be strictly increasing.")
 
-    def sampler_prior(self, x):
-        """ Defines the prior used for sampling. Transforms the unit cube. """
+    def validate_priors(self):
+        """ Check that every fitted parameter uses a Mimical prior. """
 
-        # Create empty mimical parameter array
-        theta = np.zeros(self.nparam)
-        # Keep record of the current element in the unit cube
-        xcount = 0
-        # Keep record of the current element in the mimical parameter array
-        thetac = 0
+        for key, prior in self.mimical_prior.items():
+            items = (prior.items() if isinstance(prior, dict)
+                     else [(None, prior)])
+            for subkey, value in items:
+                label = key if subkey is None else f"{key}:{subkey}"
+                if isinstance(value, (tuple, list)) and not (
+                        len(value) > 1 and isinstance(value[1], str)):
+                    for i, v in enumerate(value):
+                        check_prior(v, f"{label}[{i}]")
+                else:
+                    check_prior(value, label)
 
-        # Loop over Mimical parameters
-        for key in self.mimical_prior.keys():
+    def _compile(self):
+        """ Parse the Mimical prior once into a list of PriorSteps, one per
+        model column, and count the parameters of each source. Each step
+        knows how many unit-cube values it uses, how many sampler-parameter
+        (theta) entries it produces and their names, and how to map between
+        them and to a column of per-filter values. Steps are plain objects,
+        so they pickle for multiprocessing pools. """
+
+        nf = len(self.wavs)
+        wavs = np.asarray(self.wavs, dtype=float)
+        steps, n_params_per_source = [], []  # parameters of each source
+
+        def const(v):
+            return float(np.mean(v)) if isinstance(v, np.ndarray) \
+                else float(v)
+
+        for key, prior in self.mimical_prior.items():
 
             if "source" in key:
-
-                sourcedic = self.mimical_prior[key]
-
-                for sourcekey in sourcedic.keys():
-
-                    # Load in the Mimical prior element
-                    param_prior = sourcedic[sourcekey]
-
-                    # If same prior for each image
-                    if ((callable(param_prior) |
-                         isinstance(param_prior,
-                                    (int, float, np.ndarray)))):
-                        # Fitted
-                        if callable(param_prior):
-                            theta[thetac] = param_prior(x[xcount])
-                            xcount += 1
-                            thetac += 1
-                        # Fixed
-                        else:
-                            if isinstance(param_prior, (int, float)):
-                                theta[thetac] = param_prior
-                            elif isinstance(param_prior, (np.ndarray)):
-                                theta[thetac] = np.mean(param_prior)
-                            thetac += 1
-
-                    # If different prior for each image
-                    elif (isinstance(param_prior, (tuple, list)) &
-                          (not isinstance(param_prior[1], str))):
-                        if ((callable(param_prior[0]) |
-                             isinstance(param_prior, list))):
-                            for i in range(len(self.wavs)):
-                                # Fitted
-                                if callable(param_prior[0]):
-                                    theta[thetac] = param_prior[i](x[xcount])
-                                    xcount += 1
-                                # Fixed
-                                elif isinstance(param_prior, list):
-                                    if isinstance(param_prior[i],
-                                                  (int, float)):
-                                        theta[thetac] = param_prior[i]
-                                    elif isinstance(param_prior[i],
-                                                    np.ndarray):
-                                        theta[thetac] = np.mean(param_prior[i])
-                                else:
-                                    raise Exception('Prior syntax error.')
-                                thetac += 1
-
-                    # If relationship is set
-                    elif (isinstance(param_prior, tuple) &
-                          isinstance(param_prior[1], str)):
-                        if param_prior[1] == 'polynomial':
-                            poly_order = param_prior[2]
-                            # Fitted
-                            if isinstance(param_prior[0], tuple):
-                                polysamps = polynomial(x[xcount:
-                                                         xcount+poly_order+1],
-                                                       param_prior[0],
-                                                       poly_order,
-                                                       self.wavs)
-                                xcount += poly_order+1
-                            # Fixed
-                            elif isinstance(param_prior[0], list):
-                                polysamps = param_prior[0]
-                            else:
-                                raise Exception('Prior syntax error.')
-                            theta[thetac:thetac+poly_order+1] = polysamps
-                            thetac += poly_order+1
-
-                        elif param_prior[1] == 'power-law':
-                            powerbounds = param_prior[2]
-                            if isinstance(param_prior[0], tuple):
-                                plaw_samps = powerlaw(x[xcount:xcount+3],
-                                                      param_prior[0],
-                                                      self.wavs,
-                                                      powerbounds)
-                                xcount += 3
-                            elif isinstance(param_prior[0], list):
-                                plaw_samps = param_prior[0]
-                            else:
-                                raise Exception('Prior syntax error.')
-                            theta[thetac:thetac+3] = plaw_samps
-                            thetac += 3
-
-                        else:
-                            raise Exception("Relationship not supported, "
-                                            "please choose either "
-                                            "'polynomial' or 'power-law'.")
-                    else:
-                        raise Exception("Invalid prior syntax")
-
-            elif (('psf_pa' in key) |
-                  ('bg' in key) |
-                  ('rms' in key) |
-                  ('counts_per_flux' in key) |
-                  ('correlation_width' in key)):
-
-                # Load in the Mimical prior element
-                param_prior = self.mimical_prior[key]
-
-                # If same prior for each image
-                if ((callable(param_prior) |
-                     isinstance(param_prior, (int, float, np.ndarray)))):
-                    # Fitted
-                    if callable(param_prior):
-                        theta[thetac] = param_prior(x[xcount])
-                        xcount += 1
-                        thetac += 1
-                    # Fixed
-                    else:
-                        if isinstance(param_prior, (int, float)):
-                            theta[thetac] = param_prior
-                        elif isinstance(param_prior, (np.ndarray)):
-                            theta[thetac] = np.mean(param_prior)
-                        thetac += 1
-
-                # If different prior for each image
-                elif (isinstance(param_prior, (tuple, list)) &
-                      (not isinstance(param_prior[1], str))):
-                    if ((callable(param_prior[0]) |
-                         isinstance(param_prior, list))):
-                        for i in range(len(self.wavs)):
-                            # Fitted
-                            if callable(param_prior[0]):
-                                theta[thetac] = param_prior[i](x[xcount])
-                                xcount += 1
-                            # Fixed
-                            elif isinstance(param_prior, list):
-                                if isinstance(param_prior[i], (int, float)):
-                                    theta[thetac] = param_prior[i]
-                                elif isinstance(param_prior[i], np.ndarray):
-                                    theta[thetac] = np.mean(param_prior[i])
-                            else:
-                                raise Exception('Prior syntax error.')
-                            thetac += 1
-
-                # If relationship is set
-                elif (isinstance(param_prior, tuple) &
-                      isinstance(param_prior[1], str)):
-                    if param_prior[1] == 'polynomial':
-                        poly_order = param_prior[2]
-                        # Fitted
-                        if isinstance(param_prior[0], tuple):
-                            polysamps = polynomial(x[xcount:
-                                                     xcount+poly_order+1],
-                                                   param_prior[0],
-                                                   poly_order,
-                                                   self.wavs)
-                            xcount += poly_order+1
-                        # Fixed
-                        elif isinstance(param_prior[0], list):
-                            polysamps = param_prior[0]
-                        else:
-                            raise Exception('Prior syntax error.')
-                        theta[thetac:thetac+poly_order+1] = polysamps
-                        thetac += poly_order+1
-
-                    elif param_prior[1] == 'power-law':
-                        powerbounds = param_prior[2]
-                        if isinstance(param_prior[0], tuple):
-                            plaw_samps = powerlaw(x[xcount:xcount+3],
-                                                  param_prior[0],
-                                                  self.wavs,
-                                                  powerbounds)
-                            xcount += 3
-                        elif isinstance(param_prior[0], list):
-                            plaw_samps = param_prior[0]
-                        else:
-                            raise Exception('Prior syntax error.')
-                        theta[thetac:thetac+3] = plaw_samps
-                        thetac += 3
-
-                    else:
-                        raise Exception("Relationship not supported, "
-                                        "please choose either "
-                                        "'polynomial' or 'power-law'.")
-                else:
-                    raise Exception("Invalid prior syntax")
+                elements = [(f"{key}:{sub}", p) for sub, p in prior.items()]
+                n_params_per_source.append(len(elements))
+            elif any(k in key for k in ('psf_pa', 'bg', 'rms',
+                                        'counts_per_flux',
+                                        'correlation_width')):
+                elements = [(key, prior)]
             else:
                 raise Exception("Invalid prior syntax")
 
-        return theta
+            for label, p in elements:
 
-    def revert(self, param_dict):
-        """ Translate a sampler sample into a sample of model parameters for
-        each filter."""
+                # Same prior or fixed value for every filter
+                if callable(p):
+                    step = PriorStep('prior', [p], 'broadcast', nf, wavs)
+                elif isinstance(p, (int, float, np.ndarray)):
+                    step = PriorStep('fixed', [const(p)], 'broadcast',
+                                     nf, wavs)
 
-        # Empty parameter array
-        params_final = np.zeros((len(self.wavs), np.sum(self.nsources)+5))
-        ind = 0
-        count = 0
-
-        # Loop over model parameters
-        keys = list(self.mimical_prior.keys())
-        for i in range(len(keys)):
-
-            if "source" in keys[i]:
-
-                sourcedic = self.mimical_prior[keys[i]]
-
-                for sourcekey in sourcedic.keys():
-
-                    # Load in the Mimical prior element
-                    param_prior = sourcedic[sourcekey]
-
-                    if ((callable(param_prior) |
-                         isinstance(param_prior, (int, float, np.ndarray)))):
-                        params_final[:, ind] = param_dict[count]
-                        ind += 1
-                        count += 1
-
-                    elif (isinstance(param_prior, (tuple, list)) &
-                          (not isinstance(param_prior[1], str))):
-                        params_final[:, ind] = param_dict[count:
-                                                          count+len(self.wavs)]
-                        ind += 1
-                        count += len(self.wavs)
-
-                    # If relationship is set
-                    elif (isinstance(param_prior, tuple) &
-                          isinstance(param_prior[1], str)):
-
-                        if param_prior[1] == 'polynomial':
-                            poly_order = param_prior[2]
-                            coeffs = param_dict[count:count+poly_order+1]
-                            params_final[:, ind] = (
-                                np.polynomial.polynomial.polyval(
-                                    self.wavs, coeffs))
-                            ind += 1
-                            count += poly_order+1
-
-                        elif param_prior[1] == 'power-law':
-                            coeffs = param_dict[count:count+3]
-                            params_final[:, ind] = (coeffs[0] +
-                                                    coeffs[1] *
-                                                    self.wavs**coeffs[2])
-                            ind += 1
-                            count += 3
-
-                        else:
-                            raise Exception("Relationship not supported, "
-                                            "please choose either "
-                                            "'polynomial' or 'power-law'.")
-
-            elif (('psf_pa' in keys[i]) |
-                  ('bg' in keys[i]) |
-                  ('rms' in keys[i]) |
-                  ('counts_per_flux' in keys[i]) |
-                  ('correlation_width' in keys[i])):
-
-                # Load in the Mimical prior element
-                param_prior = self.mimical_prior[keys[i]]
-
-                if ((callable(param_prior) |
-                     isinstance(param_prior, (int, float, np.ndarray)))):
-                    params_final[:, ind] = param_dict[count]
-                    ind += 1
-                    count += 1
-
-                elif (isinstance(param_prior, (tuple, list)) &
-                      (not isinstance(param_prior[1], str))):
-                    params_final[:, ind] = param_dict[count:
-                                                      count+len(self.wavs)]
-                    ind += 1
-                    count += len(self.wavs)
-
-                # If relationship is set
-                elif (isinstance(param_prior, tuple) &
-                      isinstance(param_prior[1], str)):
-
-                    if param_prior[1] == 'polynomial':
-                        poly_order = param_prior[2]
-                        coeffs = param_dict[count:count+poly_order+1]
-                        params_final[:, ind] = (
-                            np.polynomial.polynomial.polyval(
-                                self.wavs, coeffs))
-                        ind += 1
-                        count += poly_order+1
-
-                    elif param_prior[1] == 'power-law':
-                        coeffs = param_dict[count:count+3]
-                        params_final[:, ind] = (coeffs[0] +
-                                                coeffs[1] *
-                                                self.wavs**coeffs[2])
-                        ind += 1
-                        count += 3
-
+                # Separate prior or fixed value per filter
+                elif isinstance(p, (tuple, list)) and \
+                        not isinstance(p[1], str):
+                    if callable(p[0]):
+                        step = PriorStep('prior', list(p[:nf]), 'identity',
+                                         nf, wavs)
+                    elif isinstance(p, list):
+                        step = PriorStep('fixed', [const(v) for v in p],
+                                         'identity', nf, wavs)
                     else:
+                        raise Exception('Prior syntax error.')
+
+                # Wavelength relationships
+                elif isinstance(p, tuple) and isinstance(p[1], str):
+                    if p[1] not in ('polynomial', 'power-law'):
                         raise Exception("Relationship not supported, "
                                         "please choose either "
                                         "'polynomial' or 'power-law'.")
-        return params_final
-
-    def calculate_dimensionality(self):
-        """ Calculates the model parameters, Mimical parameters and
-        dimensionality of the sampling algorithm. """
-
-        keys = []
-        nsources = []
-        nparam = 0
-        ndim = 0
-        smask = []
-
-        # Loop over model parameters
-        sourcecount = 0
-        for key in self.mimical_prior.keys():
-
-            if "source" in key:
-
-                sourcedic = self.mimical_prior[key]
-                sourcecount += 1
-                nsources.append(0)
-
-                for sourcekey in sourcedic.keys():
-                    nsources[sourcecount-1] += 1
-
-                    # Load in the Mimical prior element
-                    param_prior = sourcedic[sourcekey]
-
-                    # If same prior for each image
-                    if ((callable(param_prior) |
-                         isinstance(param_prior, (int, float, np.ndarray)))):
-                        if callable(param_prior):
-                            nparam += 1
-                            ndim += 1
-                            keys.append(f'{key}:{sourcekey}')
-                            smask.append(True)
-
-                        else:
-                            nparam += 1
-                            keys.append(f'{key}:{sourcekey}')
-                            smask.append(False)
-
-                    # If different prior for each image
-                    elif (isinstance(param_prior, (tuple, list)) &
-                          (not isinstance(param_prior[1], str))):
-                        if ((callable(param_prior[0]) |
-                             isinstance(param_prior, list))):
-                            for i in range(len(self.wavs)):
-                                keys.append(f'{key}:{sourcekey}_'
-                                            f'{self.filter_names[i]}')
-                                nparam += 1
-                                if callable(param_prior[i]):
-                                    smask.append(True)
-                                    ndim += 1
-                                else:
-                                    smask.append(False)
-
-                    # If relationship is set
-                    elif (isinstance(param_prior, tuple) &
-                          isinstance(param_prior[1], str)):
-                        if param_prior[1] == 'polynomial':
-                            poly_order = param_prior[2]
-                            for i in range(0, poly_order+1):
-                                keys.append(f'{key}:{sourcekey}_P{i}')
-                                nparam += 1
-                                if isinstance(param_prior[0], tuple):
-                                    smask.append(True)
-                                    ndim += 1
-                                else:
-                                    smask.append(False)
-
-                        elif param_prior[1] == 'power-law':
-                            for i in range(3):
-                                keys.append(f'{key}:{sourcekey}_PL{i}')
-                                nparam += 1
-                                if isinstance(param_prior[0], tuple):
-                                    smask.append(True)
-                                    ndim += 1
-                                else:
-                                    smask.append(False)
-                        else:
-                            raise Exception("Relationship not supported, "
-                                            "please choose either "
-                                            "'polynomial' or 'power-law'.")
-
+                    if isinstance(p[0], tuple):
+                        step = PriorStep(p[1], p, p[1], nf, wavs)
+                    elif isinstance(p[0], list):
+                        step = PriorStep('fixed', [float(v) for v in p[0]],
+                                         p[1], nf, wavs)
                     else:
-                        raise Exception("Invalid prior syntax")
-
-            elif (('psf_pa' in key) |
-                  ('bg' in key) |
-                  ('rms' in key) |
-                  ('counts_per_flux' in key) |
-                  ('correlation_width' in key)):
-
-                # Load in the Mimical prior element
-                param_prior = self.mimical_prior[key]
-
-                # If same prior for each image
-                if ((callable(param_prior) |
-                        isinstance(param_prior, (int, float, np.ndarray)))):
-                    if callable(param_prior):
-                        nparam += 1
-                        ndim += 1
-                        keys.append(f'{key}')
-                        smask.append(True)
-
-                    else:
-                        nparam += 1
-                        keys.append(f'{key}')
-                        smask.append(False)
-
-                # If different prior for each image
-                elif (isinstance(param_prior, (tuple, list)) &
-                      (not isinstance(param_prior[1], str))):
-                    if ((callable(param_prior[0]) |
-                         isinstance(param_prior, list))):
-                        for i in range(len(self.wavs)):
-                            keys.append(f'{key}_'
-                                        f'{self.filter_names[i]}')
-                            nparam += 1
-                            if callable(param_prior[i]):
-                                smask.append(True)
-                                ndim += 1
-                            else:
-                                smask.append(False)
-
-                # If relationship is set
-                elif (isinstance(param_prior, tuple) &
-                      isinstance(param_prior[1], str)):
-                    if param_prior[1] == 'polynomial':
-                        poly_order = param_prior[2]
-                        for i in range(0, poly_order+1):
-                            keys.append(f'{key}_P{i}')
-                            nparam += 1
-                            if isinstance(param_prior[0], tuple):
-                                smask.append(True)
-                                ndim += 1
-                            else:
-                                smask.append(False)
-
-                    elif param_prior[1] == 'power-law':
-                        for i in range(3):
-                            keys.append(f'{key}_PL{i}')
-                            nparam += 1
-                            if isinstance(param_prior[0], tuple):
-                                smask.append(True)
-                                ndim += 1
-                            else:
-                                smask.append(False)
-                    else:
-                        raise Exception("Relationship not supported, "
-                                        "please choose either "
-                                        "'polynomial' or 'power-law'.")
-
+                        raise Exception('Prior syntax error.')
                 else:
                     raise Exception("Invalid prior syntax")
 
-        return nsources, nparam, ndim, keys, smask
+                step.keys = self._step_keys(label, step)
+                steps.append(step)
 
-    def check_priors(self, n, type='sampler'):
-        """ Sample the fitted prior volume n times."""
+        return steps, n_params_per_source
+
+    def _step_keys(self, label, step):
+        """ Names of a step's theta entries. """
+
+        if step.col_kind == 'broadcast':
+            return [label]
+        if step.col_kind == 'identity':
+            return [f"{label}_{f}" for f in self.filter_names]
+        suffix = 'P' if step.col_kind == 'polynomial' else 'PL'
+        return [f"{label}_{suffix}{i}" for i in range(step.n_theta)]
+
+    def sampler_prior(self, x):
+        """ Defines the prior used for sampling. Transforms the unit cube x
+        (length ndim) into the sampler parameters theta (length nparam,
+        including fixed values and relationship coefficients), in torch so
+        gradients pass through. A numpy input (as from the nested sampler)
+        returns numpy. """
+
+        if not isinstance(x, torch.Tensor):
+            return self.sampler_prior(torch.as_tensor(x, dtype=torch.float64)
+                                      ).numpy()
+
+        pieces, i = [], 0
+        for step in self._steps:
+            pieces.append(step.to_theta(x[i:i + step.n_u]))
+            i += step.n_u
+        return torch.cat(pieces)
+
+    def revert(self, theta):
+        """ Translate a sampler sample theta into the model parameters for
+        each filter, shape (n_filters, n_columns), in torch. A numpy input
+        returns numpy. """
+
+        if not isinstance(theta, torch.Tensor):
+            return self.revert(torch.as_tensor(theta, dtype=torch.float64)
+                               ).numpy()
+
+        cols, i = [], 0
+        for step in self._steps:
+            cols.append(step.to_col(theta[i:i + step.n_theta]))
+            i += step.n_theta
+        return torch.stack(cols, dim=1)
+
+    def calculate_dimensionality(self):
+        """ Number of sampler parameters (theta, including fixed values),
+        sampling dimensionality, theta names, and a mask of which theta
+        entries are fitted. """
+
+        keys = [k for step in self._steps for k in step.keys]
+        smask = [step.theta_kind != 'fixed'
+                 for step in self._steps for _ in step.keys]
+        nparam = sum(step.n_theta for step in self._steps)
+        ndim = sum(step.n_u for step in self._steps)
+        return nparam, ndim, keys, smask
+
+    def check_priors(self, n, kind='sampler'):
+        """ Draw n samples from the prior: the sampler parameters
+        (kind='sampler') or the model parameters in each filter
+        (kind='mimical'), with their names. """
 
         unit_cube = np.random.rand(n, self.ndim)
 
-        if type == 'sampler':
+        if kind == 'sampler':
             samples_sampler = np.apply_along_axis(self.sampler_prior, 1,
                                                   unit_cube)
             return samples_sampler, self.keys
 
-        elif type == 'mimical':
+        elif kind == 'mimical':
             samp_filt = np.apply_along_axis(lambda uv: self.revert(
                 self.sampler_prior(uv)).flatten(), 1, unit_cube)
 
-            keys = []
-            for j in range(len(self.filter_names)):
-                for i in range(len(self.mimical_keys)):
-                    key = self.mimical_keys[i]
-                    keys.append(f"{key}_{self.filter_names[j]}")
+            keys = [f"{key}_{filter_name}"
+                    for filter_name in self.filter_names
+                    for key in self.mimical_keys]
 
             return samp_filt, keys
 
         else:
-            raise Exception("'type' must be either 'sampler' or 'mimical'.")
+            raise ValueError("kind must be either 'sampler' or 'mimical'.")
 
     def plot_prior(self, n, key):
         """ Plot prior samples. """
 
-        samp_filt, keys = self.check_priors(n=n, type='mimical')
-        physical = samp_filt
+        samp_filt, keys = self.check_priors(n=n, kind='mimical')
+        column = self.mimical_keys.index(key)
 
         fig, ax = plt.subplots()
 
-        for i in range(len(physical)):
-            curr_sample = physical[i].reshape(len(self.wavs),
-                                              len(self.mimical_keys))
-            ofinterest = curr_sample[:, self.mimical_keys.index(key)]
-            ax.plot(self.wavs, ofinterest, color='black', alpha=0.5)
+        for sample in samp_filt:
+            values = sample.reshape(len(self.wavs), len(self.mimical_keys))
+            ax.plot(self.wavs, values[:, column], color='black', alpha=0.5)
         ax.set_ylabel(key)
         ax.set_xlabel('$\\lambda$')
 

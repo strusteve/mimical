@@ -12,29 +12,40 @@ fs = 7
 cmap = 'binary'
 
 
+def _label(ax, text, x, y, ha, va, stroke):
+    """ Write text on a panel, at axes position (x, y), with a white
+    outline of width stroke. """
+    ax.text(x, y, text, fontsize=fs, transform=ax.transAxes, ha=ha, va=va,
+            color='black',
+            path_effects=[pe.withStroke(linewidth=stroke, foreground="white")])
+
+
+def _fixed_map(value, default):
+    """ A per-pixel map fixed in the prior (an array, or a list of arrays
+    per filter), or else the default. """
+    if isinstance(value, np.ndarray):
+        return value
+    if isinstance(value, list) and isinstance(value[0], np.ndarray):
+        return np.array(value)
+    return default
+
+
 def plot_best(images, wavs, image_models, best_sample, prior_handler,
-              filter_names, contmaps, oversample=None,
-              oversample_bl=None, oversample_radii=None):
+              filter_names, contmaps):
     """ Plots the maximum likelihood model and resid."""
 
     # Initiate plot
     fig = plt.figure()
     gs = fig.add_gridspec(nrows=4, ncols=len(images))
 
-    # Get median parameters and translate into median model parameters.
+    # Model parameters of the best sample in each filter
     reverted = prior_handler.revert(best_sample)
-    pars = reverted[:, :np.sum(prior_handler.nsources)]
-    psfarr = reverted[:, np.sum(prior_handler.nsources)]
-    bgarr = reverted[:, np.sum(prior_handler.nsources)+1]
-
-    pars = torch.tensor(pars)
+    n = int(np.sum(prior_handler.n_params_per_source))
+    pars, psfarr, bgarr = reverted[:, :n], reverted[:, n], reverted[:, n + 1]
 
     # Generate best model
-    image_models.update_parameters(pars,
+    image_models.update_parameters(torch.tensor(pars),
                                    torch.tensor(psfarr))
-    if oversample is not None:
-        image_models.update_oversampling(oversample, oversample_bl,
-                                         oversample_radii)
 
     model = image_models.render().cpu().numpy()
 
@@ -44,17 +55,15 @@ def plot_best(images, wavs, image_models, best_sample, prior_handler,
     model += bgarr
     resid = (images-model)
 
-    # Set vmins
-    vmins = [min([np.percentile(x.flatten(), q=0.1) for x in images]),
-             min([np.percentile(x.flatten(), q=0.1) for x in images]),
-             min([np.percentile(x.flatten(), q=0.1) for x in images]),
+    # Colour ranges: data, model and residual share the data's, the masked
+    # residual has its own
+    vmin = min([np.percentile(x.flatten(), q=0.1) for x in images])
+    vmax = max([np.percentile(x.flatten(), q=99.9) for x in images])
+    vmins = [vmin, vmin, vmin,
              min([np.percentile(x.flatten(), q=1) for x in resid*contmaps])]
-
-    # Set vmaxs
-    vmaxs = [max([np.percentile(x.flatten(), q=99.9) for x in images]),
-             max([np.percentile(x.flatten(), q=99.9) for x in images]),
-             max([np.percentile(x.flatten(), q=99.9) for x in images]),
+    vmaxs = [vmax, vmax, vmax,
              max([np.percentile(x.flatten(), q=99) for x in resid*contmaps])]
+    labels = ['Data', 'Model', 'Residual', 'Residual']
 
     # Loop over filters and plot
     for i in range(len(wavs)):
@@ -64,56 +73,25 @@ def plot_best(images, wavs, image_models, best_sample, prior_handler,
         for j in range(4):
 
             ax = fig.add_subplot(gs[j, i])
-            im = ax.pcolormesh(plotims[j], vmax=vmaxs[j], vmin=vmins[j],
-                               cmap=cmap, rasterized=True)
+            ax.pcolormesh(plotims[j], vmax=vmaxs[j], vmin=vmins[j],
+                          cmap=cmap, rasterized=True)
             ax.set_yticks([])
             ax.set_xticks([])
 
             if j == 0:
-                ax.text(0.95, 0.95, filter_names[i].upper(), fontsize=fs,
-                        transform=ax.transAxes, ha='right', va='top',
-                        color='black',
-                        path_effects=[pe.withStroke(linewidth=0.5,
-                                                    foreground="white")])
-
+                _label(ax, filter_names[i].upper(), 0.95, 0.95, 'right',
+                       'top', 0.5)
             if i == 0:
-                if j == 0:
-                    ax.text(0.05, 0.05, 'Data', fontsize=fs,
-                            transform=ax.transAxes, ha='left', va='bottom',
-                            color='black',
-                            path_effects=[pe.withStroke(linewidth=0.4,
-                                                        foreground="white")])
-                if j == 1:
-                    ax.text(0.05, 0.05, 'Model', fontsize=fs,
-                            transform=ax.transAxes, ha='left', va='bottom',
-                            color='black',
-                            path_effects=[pe.withStroke(linewidth=0.4,
-                                                        foreground="white")])
-                if j == 2:
-                    ax.text(0.05, 0.05, 'Residual', fontsize=fs,
-                            transform=ax.transAxes, ha='left', va='bottom',
-                            color='black',
-                            path_effects=[pe.withStroke(linewidth=0.4,
-                                                        foreground="white")])
-                if j == 3:
-                    ax.text(0.05, 0.2, 'Zoom', fontsize=fs,
-                            transform=ax.transAxes, ha='left', va='bottom',
-                            color='black',
-                            path_effects=[pe.withStroke(linewidth=0.4,
-                                                        foreground="white")])
-                    ax.text(0.05, 0.05, 'Residual', fontsize=fs,
-                            transform=ax.transAxes, ha='left', va='bottom',
-                            color='black',
-                            path_effects=[pe.withStroke(linewidth=0.4,
-                                                        foreground="white")])
+                _label(ax, labels[j], 0.05, 0.05, 'left', 'bottom', 0.4)
+            if i == 0 and j == 3:
+                _label(ax, 'Zoom', 0.05, 0.2, 'left', 'bottom', 0.4)
 
     plt.subplots_adjust(hspace=0.03, wspace=0.03)
     fig.set_size_inches(len(images), 4, forward=True)
 
 
 def plot_errors(images, wavs, mimical_prior, image_models, best_sample,
-                prior_handler, filter_names, contmaps, oversample=None,
-                oversample_bl=None, oversample_radii=None):
+                prior_handler, filter_names, contmaps):
     """ Provides a summary of the individual errors present in best model. """
 
     # Initiate plot
@@ -121,66 +99,39 @@ def plot_errors(images, wavs, mimical_prior, image_models, best_sample,
     gs = fig.add_gridspec(nrows=4, ncols=len(images)+1,
                           width_ratios=np.append(np.ones(len(images)), 0.25))
 
-    # Translate best sample into per-filter model parameters.
-    param_dict = best_sample
-    reverted = prior_handler.revert(param_dict)
-    pars = reverted[:, :np.sum(prior_handler.nsources)]
-    psfarr = reverted[:, np.sum(prior_handler.nsources)]
-    bgarr = reverted[:, np.sum(prior_handler.nsources)+1]
-    rmsarr = reverted[:, np.sum(prior_handler.nsources)+2]
-    cpfarr = reverted[:, np.sum(prior_handler.nsources)+3]
+    # Model parameters of the best sample in each filter
+    reverted = prior_handler.revert(best_sample)
+    n = int(np.sum(prior_handler.n_params_per_source))
+    pars, psfarr = reverted[:, :n], reverted[:, n]
+    rmsarr, cpfarr = reverted[:, n + 2], reverted[:, n + 3]
 
-    # If user provides RMS per pixel, override prior sample
-    if isinstance(mimical_prior['bg'], (np.ndarray, list)):
-        if isinstance(mimical_prior['bg'], np.ndarray):
-            bgarr = mimical_prior['bg']
-        elif isinstance(mimical_prior['bg'], list):
-            if isinstance(mimical_prior['bg'][0], np.ndarray):
-                bgarr = np.array(mimical_prior['bg'])
-    if isinstance(mimical_prior['rms'], (np.ndarray, list)):
-        if isinstance(mimical_prior['rms'], np.ndarray):
-            rmsarr = mimical_prior['rms']
-        elif isinstance(mimical_prior['rms'], list):
-            if isinstance(mimical_prior['rms'][0], np.ndarray):
-                rmsarr = np.array(mimical_prior['rms'])
-    if isinstance(mimical_prior['counts_per_flux'], (np.ndarray, list)):
-        if isinstance(mimical_prior['counts_per_flux'], np.ndarray):
-            cpfarr = mimical_prior['counts_per_flux']
-        elif isinstance(mimical_prior['counts_per_flux'], list):
-            if isinstance(mimical_prior['counts_per_flux'][0], np.ndarray):
-                cpfarr = np.array(mimical_prior['counts_per_flux'])
+    # Per-pixel rms and counts_per_flux maps fixed in the prior replace the
+    # sampled values
+    rmsarr = _fixed_map(mimical_prior['rms'], rmsarr)
+    cpfarr = _fixed_map(mimical_prior['counts_per_flux'], cpfarr)
 
     image_models.update_parameters(torch.tensor(pars),
                                    torch.tensor(psfarr))
-    if oversample is not None:
-        image_models.update_oversampling(oversample, oversample_bl,
-                                         oversample_radii)
 
-    model = image_models.render().cpu().numpy()
+    source = image_models.render().cpu().numpy()
 
-    # reshape modifiers
-    if len(bgarr.shape) == 1:
-        bgarr = np.broadcast_to(bgarr[:, None, None], model.shape)
-    if len(rmsarr.shape) == 1:
-        rmsarr = np.broadcast_to(rmsarr[:, None, None], model.shape)
-    if len(cpfarr.shape) == 1:
-        cpfarr = np.broadcast_to(cpfarr[:, None, None], model.shape)
+    # One value per filter -> a map per filter
+    if rmsarr.ndim == 1:
+        rmsarr = np.broadcast_to(rmsarr[:, None, None], source.shape)
+    if cpfarr.ndim == 1:
+        cpfarr = np.broadcast_to(cpfarr[:, None, None], source.shape)
 
-    model += bgarr
-
+    # The noise of the likelihood: rms and the source's Poisson noise
     rmserr = rmsarr
-    poissonerr = ((cpfarr**(-1/2))*np.sqrt(np.abs(model)))
+    poissonerr = np.sqrt(np.clip(source, 0, None) / cpfarr)
     sigmaerr = np.sqrt(rmserr**2 + poissonerr**2)
     ratio = (poissonerr/(poissonerr+rmserr))*100
 
-    # Set vmins
+    # Colour ranges: the three noise maps share one, the percentage its own
+    vmax = np.max([x.max() for x in sigmaerr])
     vmins = [0]*4
-
-    # Set vmaxs
-    vmaxs = [np.max(([x.max() for x in sigmaerr])),
-             np.max(([x.max() for x in sigmaerr])),
-             np.max(([x.max() for x in sigmaerr])),
-             100]
+    vmaxs = [vmax, vmax, vmax, 100]
+    labels = ['RMS', 'Poisson', 'Total Sigma', '%Poisson']
 
     # Initiate colorbars
     ax = fig.add_subplot(gs[0, 0])
@@ -214,130 +165,57 @@ def plot_errors(images, wavs, mimical_prior, image_models, best_sample,
         for j in range(4):
 
             ax = fig.add_subplot(gs[j, i])
-            im = ax.pcolormesh(plotims[j]*contmaps[i], vmax=vmaxs[j],
-                               vmin=vmins[j], cmap=cmap,
-                               rasterized=True)
+            ax.pcolormesh(plotims[j]*contmaps[i], vmax=vmaxs[j],
+                          vmin=vmins[j], cmap=cmap, rasterized=True)
             ax.set_yticks([])
             ax.set_xticks([])
 
             if j == 0:
-                ax.text(0.95, 0.95, filter_names[i].upper(), fontsize=fs,
-                        transform=ax.transAxes, ha='right', va='top',
-                        color='black',
-                        path_effects=[pe.withStroke(linewidth=0.5,
-                                                    foreground="white")])
-
+                _label(ax, filter_names[i].upper(), 0.95, 0.95, 'right',
+                       'top', 0.5)
             if i == 0:
-                if j == 0:
-                    ax.text(0.05, 0.05, 'RMS', fontsize=fs,
-                            transform=ax.transAxes, ha='left', va='bottom',
-                            color='black',
-                            path_effects=[pe.withStroke(linewidth=0.5,
-                                                        foreground="white")])
-                if j == 1:
-                    ax.text(0.05, 0.05, 'Poisson', fontsize=fs,
-                            transform=ax.transAxes, ha='left', va='bottom',
-                            color='black',
-                            path_effects=[pe.withStroke(linewidth=0.5,
-                                                        foreground="white")])
-
-                if j == 2:
-                    ax.text(0.05, 0.05, 'Total Sigma', fontsize=fs,
-                            transform=ax.transAxes, ha='left', va='bottom',
-                            color='black',
-                            path_effects=[pe.withStroke(linewidth=0.5,
-                                                        foreground="white")])
-
-                if j == 3:
-                    ax.text(0.05, 0.05, '%Poisson', fontsize=fs,
-                            transform=ax.transAxes, ha='left', va='bottom',
-                            color='black',
-                            path_effects=[pe.withStroke(linewidth=0.5,
-                                                        foreground="white")])
+                _label(ax, labels[j], 0.05, 0.05, 'left', 'bottom', 0.5)
 
     plt.subplots_adjust(hspace=0.03, wspace=0.03)
     fig.set_size_inches(len(images), 4, forward=True)
 
 
-def plot_trends(wavs, samples, mimical_prior, prior_handler, mimical_keys):
-    """ Plot the 2D model parameter relationship with filter wavelength. """
+def plot_trends(wavs, samples, prior_handler, mimical_keys):
+    """ Plot each model parameter against filter wavelength: the median
+    and the 1, 2 and 3 sigma ranges of the posterior. """
 
-    # Convert multi-band samples into model parameter samples
-    samples_mimical = np.apply_along_axis(lambda samp:
-                                          prior_handler.revert(samp).flatten(),
-                                          1, samples)
-    samples_mimical = samples_mimical.reshape(samples.shape[0],
-                                              len(wavs),
-                                              np.sum(prior_handler.nsources)+5)
+    # Model parameters of every sample, shape (samples, filters, columns)
+    samples_mimical = np.array([prior_handler.revert(s) for s in samples])
 
     # Get model parameter posterior stats
     stats = np.percentile(samples_mimical, axis=0,
                           q=(0.15, 2.5, 16, 50, 84, 97.5, 99.85))
 
-    # Loop over model parameters
-    fig, ax = plt.subplots(len(mimical_keys)//3+len(mimical_keys) % 3, 3)
+    # One panel per model parameter, in the order of mimical_keys
+    nrows = -(-len(mimical_keys) // 3)
+    fig, ax = plt.subplots(nrows, 3, squeeze=False)
+    axes = ax.flatten()
+    for axc, key in enumerate(mimical_keys):
+        a = axes[axc]
+        a.fill_between(wavs, stats[0].T[axc], stats[6].T[axc],
+                       color='black', alpha=0.05, lw=0)
+        a.fill_between(wavs, stats[1].T[axc], stats[5].T[axc],
+                       color='black', alpha=0.1, lw=0)
+        a.fill_between(wavs, stats[2].T[axc], stats[4].T[axc],
+                       color='black', alpha=0.25, lw=0)
+        a.plot(wavs, stats[3].T[axc], color='black')
+        a.set_ylabel(key)
+        a.set_xlabel('$\\lambda$')
 
-    axc = 0
-    for i in range(len(list(mimical_prior.keys()))):
+        a.xaxis.set_major_locator(AutoLocator())
+        a.xaxis.set_minor_locator(AutoMinorLocator())
+        a.yaxis.set_major_locator(AutoLocator())
+        a.yaxis.set_minor_locator(AutoMinorLocator())
+        a.tick_params(which='both', direction='in', top=True, right=True)
 
-        priorkey = list(mimical_prior.keys())[i]
+    # Hide the unused panels of the last row
+    for a in axes[len(mimical_keys):]:
+        a.set_axis_off()
 
-        if 'source' in priorkey:
-
-            for j in range(len(list(mimical_prior[priorkey].keys()))):
-
-                subkey = list(mimical_prior[priorkey].keys())[j]
-
-                ax.flatten()[axc].fill_between(wavs, stats[0].T[axc],
-                                               stats[6].T[axc], color='black',
-                                               alpha=0.05, lw=0)
-                ax.flatten()[axc].fill_between(wavs, stats[1].T[axc],
-                                               stats[5].T[axc], color='black',
-                                               alpha=0.1, lw=0)
-                ax.flatten()[axc].fill_between(wavs, stats[2].T[axc],
-                                               stats[4].T[axc], color='black',
-                                               alpha=0.25, lw=0)
-                ax.flatten()[axc].plot(wavs, stats[3].T[axc], color='black')
-                ax.flatten()[axc].set_ylabel(mimical_keys[axc])
-                ax.flatten()[axc].set_xlabel('$\\lambda$')
-
-                ax.flatten()[axc].xaxis.set_major_locator(AutoLocator())
-                ax.flatten()[axc].xaxis.set_minor_locator(AutoMinorLocator())
-                ax.flatten()[axc].yaxis.set_major_locator(AutoLocator())
-                ax.flatten()[axc].yaxis.set_minor_locator(AutoMinorLocator())
-                ax.flatten()[axc].tick_params(which='both', direction='in',
-                                              top=True, right=True)
-
-                axc += 1
-
-        else:
-
-            ax.flatten()[axc].fill_between(wavs, stats[0].T[axc],
-                                           stats[6].T[axc], color='black',
-                                           alpha=0.05, lw=0)
-            ax.flatten()[axc].fill_between(wavs, stats[1].T[axc],
-                                           stats[5].T[axc], color='black',
-                                           alpha=0.1, lw=0)
-            ax.flatten()[axc].fill_between(wavs, stats[2].T[axc],
-                                           stats[4].T[axc], color='black',
-                                           alpha=0.25, lw=0)
-            ax.flatten()[axc].plot(wavs, stats[3].T[axc], color='black')
-            ax.flatten()[axc].set_ylabel(mimical_keys[axc])
-            ax.flatten()[axc].set_xlabel('$\\lambda$')
-
-            ax.flatten()[axc].xaxis.set_major_locator(AutoLocator())
-            ax.flatten()[axc].xaxis.set_minor_locator(AutoMinorLocator())
-            ax.flatten()[axc].yaxis.set_major_locator(AutoLocator())
-            ax.flatten()[axc].yaxis.set_minor_locator(AutoMinorLocator())
-            ax.flatten()[axc].tick_params(which='both', direction='in',
-                                          top=True, right=True)
-
-            axc += 1
-
-    for k in range(len(ax.flatten())-axc):
-        ax.flatten()[-(k+1)].set_axis_off()
-
-    fig.set_size_inches(7.03058,
-                        ((len(mimical_keys)//3+len(mimical_keys) % 3)/3)
-                        * 7.03058)
+    fig.set_size_inches(7.03058, nrows / 3 * 7.03058)
     fig.tight_layout()

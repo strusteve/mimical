@@ -1,10 +1,6 @@
 import mimical
 import numpy as np
-from scipy.stats import uniform, norm
-
-
-def unif(lower, upper):
-    return uniform(loc=lower, scale=upper-lower)
+from mimical import Uniform, Normal
 
 
 id = '0'
@@ -19,21 +15,21 @@ mimical_prior = {}
 
 source_1 = {}
 source_1['model'] = mimical.Sersic()
-source_1['mag'] = unif(20, 30).isf
-source_1['r_eff'] = unif(0.1, 20).isf
-source_1['n'] = unif(0.1, 10).isf
-source_1['x_0'] = unif(83-5, 83+5).isf
-source_1['y_0'] = unif(83-5, 83+5).isf
-source_1['ellip'] = unif(0, 0.9).isf
-source_1['theta'] = unif(0, np.pi).isf
+source_1['mag'] = Uniform(20, 30)
+source_1['r_eff'] = Uniform(0.1, 20)
+source_1['n'] = Uniform(0.1, 10)
+source_1['x_0'] = Uniform(83-5, 83+5)
+source_1['y_0'] = Uniform(83-5, 83+5)
+source_1['ellip'] = Uniform(0, 0.8)
+source_1['theta'] = Uniform(0, np.pi)
 mimical_prior['source_1'] = source_1
 
-mimical_prior['psf_pa'] = unif(-180, 180).isf
-mimical_prior['bg'] = norm(0, 1).isf
-mimical_prior['rms'] = unif(0, 1).isf
+mimical_prior['psf_pa'] = Uniform(-180, 180)
+mimical_prior['bg'] = Normal(0, 1)
+mimical_prior['rms'] = Uniform(0, 1)
 mimical_prior['counts_per_flux'] = 1e6
-mimical_prior['correlation_width'] = 1.0
+mimical_prior['correlation_width'] = 1.  # ignored by Kernels.independent
 
 fit = mimical.fit(str(id), image, filt_list, psf, mimical_prior)
-fit.run(verbose_sampler=True, oversample='auto')
+fit.run('nautilus', verbose_sampler=True, corrkernel=mimical.Kernels.independent)
 fit.save_plots()

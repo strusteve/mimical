@@ -3,7 +3,7 @@ import subprocess
 from astropy.io import fits
 import numpy as np
 from astropy.io import ascii
-import scipy
+from scipy.ndimage import minimum_filter
 
 dir_path = os.getcwd()
 install_dir = os.path.dirname(os.path.realpath(__file__))
@@ -17,16 +17,9 @@ def get_segmaps(id, wavs, images, filter_names, se_maxdist, runtag=''):
 
     segmaps_new = []
 
-    if not os.path.isdir(dir_path +
-                         f"/mimical_output/sextractor/cats{runtag}"):
-        subprocess.run(['mkdir', '-p', dir_path+f"/mimical_output/"
-                        f"sextractor/input_images{runtag}"])
-        subprocess.run(['mkdir', '-p', dir_path+f"/mimical_output/"
-                        f"sextractor/cats{runtag}"])
-        subprocess.run(['mkdir', '-p', dir_path+f"/mimical_output/"
-                        f"sextractor/segmaps{runtag}"])
-        subprocess.run(['mkdir', '-p', dir_path+f"/mimical_output/"
-                        f"sextractor/rmsmaps{runtag}"])
+    for folder in ("input_images", "cats", "segmaps", "rmsmaps"):
+        os.makedirs(f"{dir_path}/mimical_output/sextractor/{folder}{runtag}",
+                    exist_ok=True)
 
     # Save images passed to Mimical for passing to Sextractor
     for i in range(len(wavs)):
@@ -101,18 +94,9 @@ def get_segmaps(id, wavs, images, filter_names, se_maxdist, runtag=''):
 
 
 def dilute_segmaps(segmaps, dilute_radius):
+    """ Minimum filter of each map over a disc of radius dilute_radius
+    (pixels), which grows the regions of zeros. """
 
-    # Dilute the full image
-    segmaps_diluted = []
-    for i in range(len(segmaps)):
-        coordsx, coordsy = np.meshgrid(np.arange(2*dilute_radius+1) -
-                                       dilute_radius,
-                                       np.arange(2*dilute_radius+1) -
-                                       dilute_radius)
-        mask = coordsx**2 + coordsy**2 <= dilute_radius**2
-        diluted = scipy.ndimage.minimum_filter(segmaps[i], footprint=mask)
-        segmaps_diluted.append(diluted)
-
-    # Add in the source
-
-    return segmaps_diluted
+    d = np.arange(2*dilute_radius + 1) - dilute_radius
+    disc = d[None, :]**2 + d[:, None]**2 <= dilute_radius**2
+    return [minimum_filter(segmap, footprint=disc) for segmap in segmaps]

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mimical"
+version = "0.9.9.1"
+description = "Intensity modelling for multiply-imaged objects"
+readme = { file = "README.rst", content-type = "text/x-rst" }
+authors = [{ name = "Struan Stevenson", email = "struan.stevenson@ed.ac.uk" }]
+license-files = ["LICENSE.txt"]
+requires-python = ">=3.9"
+dependencies = [
+    "numpy",
+    "torch",
+    "astropy",
+    "rich",
+    "scipy",
+    "matplotlib",
+    "nautilus-sampler",
+    "pandas",
+    "corner",
+    "shapely",
+    "pyro-ppl",
+]
+
+[project.urls]
+GitHub = "https://github.com/strusteve/mimical"
+Documentation = "https://mimical.readthedocs.io"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["mimical*"]

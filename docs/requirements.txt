@@ -1,0 +1,14 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+sphinx>=7
+sphinx_rtd_theme
+torch
+numpy
+astropy
+rich
+scipy
+matplotlib
+nautilus-sampler
+pandas
+corner
+shapely
+pyro-ppl

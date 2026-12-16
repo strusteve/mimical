@@ -1,14 +1,36 @@
-import numpy as np
+import torch
 
 
 class Kernels:
+    """ Correlation kernels: each takes pixel coordinates xi and a width w
+    (torch tensors) and returns the correlation matrix, differentiable in
+    w. A custom kernel must follow the same form.
+
+    triang has exact zeros in its spectrum, so its matrix is nearly
+    singular at integer widths: the likelihood has deep walls there and
+    separate optima between them. sqexp becomes numerically singular for
+    w above about 1.2 px. matern32 and matern52 are smooth in w and stay
+    well conditioned. Widths are not comparable between kernels: a
+    triang width w correlates neighbours by 1 - 1/w, a matern width w is
+    a correlation length. independent ignores w and assumes uncorrelated
+    noise; fix correlation_width to any value when using it. """
+
+    def independent(xi, w):
+        return torch.eye(len(xi), dtype=xi.dtype, device=xi.device)
 
     def triang(xi, w):
-        R = np.maximum(0.0, 1.0 - np.abs(xi[:, None] - xi[None, :]) / w)
-        return R
+        diff = (xi[:, None] - xi[None, :]).abs()
+        return torch.clamp(1.0 - diff / w, min=0.0)
 
     def sqexp(xi, w):
-        R = np.exp(-0.5 * ((xi[:, None] - xi[None, :]) / w)**2)
-        jitter = 1e-15
-        R[np.diag_indices_from(R)] += jitter
+        diff = (xi[:, None] - xi[None, :]).abs()
+        R = torch.exp(-0.5 * (diff / w)**2)
         return R
+
+    def matern32(xi, w):
+        d = (xi[:, None] - xi[None, :]).abs() * (3 ** 0.5) / w
+        return (1.0 + d) * torch.exp(-d)
+
+    def matern52(xi, w):
+        d = (xi[:, None] - xi[None, :]).abs() * (5 ** 0.5) / w
+        return (1.0 + d + d**2 / 3.0) * torch.exp(-d)

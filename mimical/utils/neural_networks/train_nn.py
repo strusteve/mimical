@@ -8,10 +8,6 @@ import numpy as np
 
 install_dir = os.path.dirname(os.path.realpath(__file__))
 
-device = (torch.accelerator.current_accelerator()
-          if torch.accelerator.is_available()
-          else torch.device("cpu"))
-
 
 def unit_square():
     return Polygon([(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)])
@@ -50,7 +46,7 @@ def generate_dataset(n):
     return X, y
 
 
-def train_nn(MLP, device="cpu"):
+def train_nn(model, device="cpu"):
 
     print('Training square intersection model...')
     # data
@@ -79,7 +75,7 @@ def train_nn(MLP, device="cpu"):
         batch_size=512,
         shuffle=False)
 
-    model = MLP.to(device)
+    model = model.to(device)
     opt = torch.optim.Adam(model.parameters(), lr=1e-3)
     loss_fn = nn.MSELoss()
 
@@ -114,8 +110,8 @@ def train_nn(MLP, device="cpu"):
     pred = model(X_val).cpu().detach().numpy().flatten()
     true = y_val.cpu().numpy().flatten()
     err = pred - true
-    print(np.mean(np.abs(err)))
-    print(np.max(np.abs(err)))
-    print(np.percentile(np.abs(err), 99))
+    print(f"Validation |error|: mean {np.mean(np.abs(err)):.2e}, "
+          f"99th percentile {np.percentile(np.abs(err), 99):.2e}, "
+          f"max {np.max(np.abs(err)):.2e}")
 
     return model

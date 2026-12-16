@@ -1,8 +1,25 @@
 import torch
 
+from .special import sersic_bn
+
+
+def elliptical_radius(model, x, y):
+    """ Elliptical radius (major-axis pixels) of the points (x, y) about a
+    submodel's centre; x and y have the filters along their first axis. """
+    shape = (-1,) + (1,) * (x.dim() - 1)
+    dx, dy = x - model.x_0.reshape(shape), y - model.y_0.reshape(shape)
+    c, s = model.cos_theta.reshape(shape), model.sin_theta.reshape(shape)
+    q = 1 - model.ellip.reshape(shape)
+    r2 = (dx * c + dy * s) ** 2 + ((dy * c - dx * s) / q) ** 2
+    # Clamped above 0, so that the gradient of sqrt stays finite at the
+    # centre
+    return torch.sqrt(torch.clamp(r2, min=1e-300))
+
 
 class Sersic(object):
-    """ Basic Sersic submodel, fully vectorised for coordinate cubes. """
+    """ Sersic submodel. Parameters (one row per filter): mag, r_eff
+    (half-light radius along the major axis, pixels), n, x_0, y_0, ellip
+    (1 - axis ratio) and theta (radians). """
 
     def __init__(self, parameters=torch.zeros((2, 7)), zp=23.9):
 
@@ -22,64 +39,46 @@ class Sersic(object):
         self.ellip = parameters[:, 5]
         self.theta = parameters[:, 6]
 
-        self.inv_r_eff = 1 / self.r_eff
-        self.inv_n = 1 / self.n
-
-        # bn approximation from Asali et al. 2025
-        a0 = 1.8073182821237496e-4
-        a1 = 3.7026973571904255e-5
-        a2 = -0.09149183119702775
-        a3 = 2.6248718397705195
-        a4 = -0.9727511612512357
-        a5 = 94.78011643586419
-        a6 = -0.006044236674273689
-        An = ((2*self.n) - (1/3) + (4 / (405 * self.n)) +
-              (46 / (25515 * (self.n.square()))))
-        Cn = ((((a0/(self.n+torch.exp(self.n))) + a1) / ((a2-self.n).square()))
-              * (torch.log(self.n) + (((a3*self.n) + a4) /
-                                      ((self.n**(-4)) + a5) /
-                                      (self.n + a6))))
-        self.bn = An + Cn
+        # Exact b_n, so that r_eff is the half-light radius for any n
+        self.bn = sersic_bn(self.n)
 
         self.cos_theta = torch.cos(self.theta)
         self.sin_theta = torch.sin(self.theta)
-        self.b = (1 - self.ellip) * self.r_eff
-        self.inv_b = 1 / self.b
 
-        flux_dens = torch.pow(10, (self.zp-self.mag)/2.5)
-        # With thanks to Peng et al. 2002, Equation 7
-        self.amplitude = flux_dens / (2 * torch.pi * (self.r_eff.square()) *
-                                      torch.exp(self.bn +
-                                                torch.special.gammaln(2 *
-                                                                      self.n))
-                                      * self.n * (self.bn**(-2*self.n)) *
-                                      (1.-self.ellip))
+        # Surface brightness at r_eff from the total flux (Peng et al.
+        # 2002, Equation 7)
+        flux = torch.pow(10, (self.zp-self.mag)/2.5)
+        total_per_amplitude = (2 * torch.pi * self.r_eff.square()
+                               * torch.exp(self.bn
+                                           + torch.special.gammaln(2*self.n))
+                               * self.n * self.bn**(-2*self.n)
+                               * (1. - self.ellip))
+        self.amplitude = flux / total_per_amplitude
 
     def evaluate(self, x, y):
+        """ Surface brightness at the points (x, y), which have the
+        filters along their first axis. """
+        return self.radial(elliptical_radius(self, x, y))
 
-        dx = x - self.x_0[:, None, None]
-        dy = y - self.y_0[:, None, None]
+    def radial(self, r):
+        """ Surface brightness at elliptical radius r (pixels along the
+        major axis; r > 0). r has the filters along its first axis. """
 
-        cos = self.cos_theta[:, None, None]
-        sin = self.sin_theta[:, None, None]
-
-        x_maj = dx * cos + dy * sin
-        x_min = -dx * sin + dy * cos
-
-        r2 = (x_maj * self.inv_r_eff[:, None, None]).square()
-        r2 += (x_min * self.inv_b[:, None, None]).square()
-
-        final = (self.amplitude[:, None, None] *
-                 torch.exp(-self.bn[:, None, None] *
-                           (torch.pow(r2, 0.5 *
-                                      self.inv_n[:, None, None]) - 1)))
-
-        return final
+        shape = (-1,) + (1,) * (r.dim() - 1)
+        amplitude, n, bn, r_eff = (p.reshape(shape) for p in
+                                   (self.amplitude, self.n, self.bn,
+                                    self.r_eff))
+        # (r / r_eff)^(1/n), as exp(log) is faster than pow
+        return amplitude * torch.exp(-bn * (torch.exp(torch.log(r / r_eff)
+                                                      / n) - 1))
 
 
 class Point(object):
-    """ Basic point-source (pixel-size) submodel, fully vectorised for
-    coordinate cubes. """
+    """ Point-source submodel, with parameters mag, x_0 and y_0 (one row
+    per filter). With oversample='auto' it is rendered
+    exactly in Fourier space (see transform), at any sub-pixel position;
+    the other oversampling methods put all its light in the pixel nearest
+    to it (see evaluate). """
 
     def __init__(self, parameters=torch.zeros((2, 3)), zp=23.9):
 
@@ -91,17 +90,20 @@ class Point(object):
 
         self.params = parameters
         self.mag = parameters[:, 0]
-        self.x_0 = torch.round(parameters[:, 1])
-        self.y_0 = torch.round(parameters[:, 2])
+        self.x_0 = parameters[:, 1]
+        self.y_0 = parameters[:, 2]
 
-        self.flux_dens = torch.pow(10, (self.zp-self.mag)/2.5)
+        self.flux = torch.pow(10, (self.zp-self.mag)/2.5)
+
+    def transform(self, fy, fx):
+        """ Fourier transform about the source position, at frequencies
+        (fy, fx): the flux, at every frequency. """
+        return self.flux[:, None, None] * torch.ones_like(fy * fx)
 
     def evaluate(self, x, y):
+        """ The flux in the pixel nearest the source and 0 elsewhere, for
+        the pixel-grid oversampling methods. """
 
-        dx = (x - self.x_0[:, None, None]).square()
-        dy = (y - self.y_0[:, None, None]).square()
-
-        final = (((dx < 0.25) & (dy < 0.25)) *
-                 self.flux_dens[:, None, None])
-
-        return final
+        dx = (x - torch.round(self.x_0)[:, None, None]).square()
+        dy = (y - torch.round(self.y_0)[:, None, None]).square()
+        return ((dx < 0.25) & (dy < 0.25)) * self.flux[:, None, None]

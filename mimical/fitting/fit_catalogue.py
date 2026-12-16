@@ -64,11 +64,41 @@ class fitCatalogue(object):
         self.load_mimical_prior = load_mimical_prior
         self.kwargs = kwargs
 
-    def run(self, verbose=True, verbose_sampler=True, **run_kwargs):
+    def _make_fit(self, id):
+        """ The fit object of one catalogue object. """
+
+        return fit(id,
+                   self.load_images(id),
+                   self.load_filt_list(id),
+                   self.load_psfs(id),
+                   self.load_mimical_prior(id),
+                   runtag="/" + self.runtag,
+                   **self.kwargs)
+
+    def _assign_next(self, worker, terminal):
+        """ Send the next unfitted object to a worker, or None if there
+        are none left. """
+
+        if not np.any(self.done == 0):
+            comm.send(None, dest=worker)
+            return
+
+        idx = np.flatnonzero(self.done == 0)[0]
+        self.done[idx] = 1
+        comm.send(self.id_list[idx], dest=worker)
+        terminal.info(f"Rank {worker:02d} | Object {self.id_list[idx]} | "
+                      "Assigned")
+
+    def run(self, sampler, verbose=True, verbose_sampler=True,
+            **run_kwargs):
         """Run catalogue fitting and process its output.
 
         Parameters
         ----------
+
+        sampler : str
+            'nautilus' or 'nuts', passed to fit.run with run_kwargs
+            (see fit.run_nautilus and fit.run_nuts for the options).
 
         verbose : bool
             Display catalogue fitting information and progress.
@@ -77,6 +107,9 @@ class fitCatalogue(object):
             Display sampler progress during serial execution.
             Ignored during parallel catalogue fitting.
         """
+
+        if sampler not in ('nautilus', 'nuts'):
+            raise ValueError("sampler must be 'nautilus' or 'nuts'.")
 
         terminal = Terminal(enabled=verbose and rank == 0)
 
@@ -96,8 +129,8 @@ class fitCatalogue(object):
                           "Fitting workers": n_workers,
                           "Model device": run_kwargs.get("model_device",
                                                          "cpu"),
-                          "Oversampling": run_kwargs.get("oversample", None),
-                          "Live points": run_kwargs.get("n_live", 1000),
+                          "Oversampling": run_kwargs.get("oversample", "auto"),
+                          "Sampler": sampler,
                           "Sampler pool": run_kwargs.get("pool", None),
                           "Timeout (min)": run_kwargs.get("timeout", np.inf)})
 
@@ -110,15 +143,8 @@ class fitCatalogue(object):
 
             for i, id in enumerate(self.id_list):
 
-                single = fit(id,
-                             self.load_images(id),
-                             self.load_filt_list(id),
-                             self.load_psfs(id),
-                             self.load_mimical_prior(id),
-                             runtag="/" + self.runtag,
-                             **self.kwargs)
-
-                single.run(verbose=verbose,
+                single = self._make_fit(id)
+                single.run(sampler, verbose=verbose,
                            verbose_sampler=verbose_sampler,
                            **run_kwargs)
 
@@ -132,22 +158,8 @@ class fitCatalogue(object):
         elif rank == 0:
 
             # Distribute initial objects to workers
-            for i in range(1, size):
-
-                if np.any(self.done == 0):
-
-                    idx = np.flatnonzero(self.done == 0)[0]
-                    new_id = self.id_list[idx]
-
-                    self.done[idx] = 1
-
-                    comm.send(new_id, dest=i)
-
-                    terminal.info(f"Rank {i:02d} | Object {new_id} | Assigned")
-
-                else:
-
-                    comm.send(None, dest=i)
+            for worker in range(1, size):
+                self._assign_next(worker, terminal)
 
             # Receive results and distribute remaining objects
             while True:
@@ -159,32 +171,11 @@ class fitCatalogue(object):
                 self.done[self.id_list == done_id] = 2
 
                 # Assign the next object to the available worker
-                if np.any(self.done == 0):
-
-                    idx = np.flatnonzero(self.done == 0)[0]
-                    new_id = self.id_list[idx]
-
-                    self.done[idx] = 1
-
-                    comm.send(new_id, dest=done_rank)
-
-                    terminal.info(f"Rank {done_rank:02d} | "
-                                  f"Object {new_id} | Assigned")
-
-                else:
-
-                    comm.send(None, dest=done_rank)
+                self._assign_next(done_rank, terminal)
 
                 # Load completed posterior and update catalogue
-                single = fit(done_id,
-                             self.load_images(done_id),
-                             self.load_filt_list(done_id),
-                             self.load_psfs(done_id),
-                             self.load_mimical_prior(done_id),
-                             runtag="/" + self.runtag,
-                             **self.kwargs)
-
-                single.run(**silent_kwargs)
+                single = self._make_fit(done_id)
+                single.run(sampler, **silent_kwargs)
 
                 single.save_output(save_catalogue=True,
                                    save_model=False,
@@ -197,13 +188,9 @@ class fitCatalogue(object):
                             if sampling_time is not None
                             else "Loaded posterior")
 
-                message = (f"Rank {done_rank:02d} | "
-                           f"Object {done_id} | "
-                           f"{'Complete'
-                              if single.success
-                              else 'Incomplete'} | "
-                           f"{time_str} | "
-                           f"{n_done}/{n_objects}")
+                status = 'Complete' if single.success else 'Incomplete'
+                message = (f"Rank {done_rank:02d} | Object {done_id} | "
+                           f"{status} | {time_str} | {n_done}/{n_objects}")
 
                 if single.success:
                     terminal.success(message)
@@ -227,15 +214,8 @@ class fitCatalogue(object):
                 if id is None:
                     return
 
-                single = fit(id,
-                             self.load_images(id),
-                             self.load_filt_list(id),
-                             self.load_psfs(id),
-                             self.load_mimical_prior(id),
-                             runtag="/" + self.runtag,
-                             **self.kwargs)
-
-                single.run(**silent_kwargs)
+                single = self._make_fit(id)
+                single.run(sampler, **silent_kwargs)
 
                 single.save_output(save_catalogue=False,
                                    save_model=True,
