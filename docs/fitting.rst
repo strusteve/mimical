@@ -59,7 +59,8 @@ No-U-Turn sampling (``run_nuts``)
 * ``rotmethod = 'bicubic'``: ``'bicubic'`` and ``'fourier'`` have smooth
   gradients in the PSF angle.
 * ``model_device``, ``dt``: as for ``run_nested``.
-* ``dense_mass = False``: adapt a dense mass matrix.
+* ``dense_mass = True``: adapt a dense mass matrix, which follows the
+  correlations between parameters (``False`` adapts only the diagonal).
 * ``init_mass = True``: initialise the mass matrix from the posterior
   curvature at the starting point.
 

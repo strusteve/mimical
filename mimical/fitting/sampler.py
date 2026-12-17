@@ -27,7 +27,7 @@ def nested(prior, log_like, ndim, n_live=1000, pool=None,
 
 
 def nuts(log_post, ndim, num_samples=1000, warmup_steps=500, n_init=16,
-         init_steps=200, dense_mass=False, init_mass=True,
+         init_steps=200, dense_mass=True, init_mass=True,
          target_accept_prob=0.8, max_tree_depth=10, seed=None,
          verbose=True):
     """ Sample with the No-U-Turn Sampler (Pyro).

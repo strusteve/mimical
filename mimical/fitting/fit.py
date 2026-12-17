@@ -450,7 +450,7 @@ class Fit(Likelihood):
                  corrkernel=Kernels.matern52, core_cap=24.,
                  core_fade_width=20.,
                  dt=torch.float64,
-                 n_init=16, init_steps=200, dense_mass=False,
+                 n_init=16, init_steps=200, dense_mass=True,
                  init_mass=True, target_accept_prob=0.8, max_tree_depth=10,
                  seed=None, verbose=True, verbose_sampler=True):
         """ Sample the posterior with the No-U-Turn sampling, using
@@ -493,8 +493,10 @@ class Fit(Likelihood):
             to find the starting point (see sampler.find_start).
 
         dense_mass : bool
-            Adapt a dense mass matrix (captures parameter correlations;
-            more expensive per step in high dimensions).
+            Adapt a dense mass matrix (default True). It captures the
+            correlations between parameters (e.g. mag, r_eff and n), giving
+            longer steps and more effective samples; False adapts only the
+            diagonal, which is cheaper per step for many parameters.
 
         init_mass : bool
             Start warm-up from a mass matrix estimated from the curvature
