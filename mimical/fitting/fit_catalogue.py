@@ -9,7 +9,8 @@ except ImportError:
     rank = 0
     size = 1
 
-from .fit import Fit
+import os
+from .fit import Fit, add_to_catalogue, dir_path
 from ..utils import Terminal
 
 
@@ -164,22 +165,18 @@ class FitCatalogue(object):
             # Receive results and distribute remaining objects
             while True:
 
-                (done_id, done_rank,
-                 sampling_time) = comm.recv(source=MPI.ANY_SOURCE)
+                done_id, done_rank, sampling_time, row = comm.recv(
+                    source=MPI.ANY_SOURCE)
 
-                # Mark object as returned
+                # Mark object as returned and assign the worker another
                 self.done[self.id_list == done_id] = 2
-
-                # Assign the next object to the available worker
                 self._assign_next(done_rank, terminal)
 
-                # Load completed posterior and update catalogue
-                single = self._make_fit(done_id)
-                single.run(sampler, **silent_kwargs)
-
-                single.save_output(save_catalogue=True,
-                                   save_model=False,
-                                   save_plots=False)
+                # Add the worker's result to the catalogue
+                add_to_catalogue(row, os.path.join(
+                    dir_path, 'mimical_output', 'cats',
+                    f'{self.runtag}.csv'))
+                success = bool(row['success'].iloc[0])
 
                 # Report result
                 n_done = np.count_nonzero(self.done == 2)
@@ -188,11 +185,11 @@ class FitCatalogue(object):
                             if sampling_time is not None
                             else "Loaded posterior")
 
-                status = 'Complete' if single.success else 'Incomplete'
+                status = 'Complete' if success else 'Incomplete'
                 message = (f"Rank {done_rank:02d} | Object {done_id} | "
                            f"{status} | {time_str} | {n_done}/{n_objects}")
 
-                if single.success:
+                if success:
                     terminal.success(message)
                 else:
                     terminal.warning(message)
@@ -221,4 +218,5 @@ class FitCatalogue(object):
                                    save_model=True,
                                    save_plots=True)
 
-                comm.send([id, rank, single.sampling_time], dest=0)
+                comm.send([id, rank, single.sampling_time,
+                           single.catalogue_row()], dest=0)

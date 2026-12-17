@@ -30,6 +30,17 @@ torch.set_default_dtype(torch.float64)
 dir_path = os.getcwd()
 
 
+def add_to_catalogue(row, path):
+    """ Add a one-row table to the catalogue at path, replacing any
+    earlier row of the same object. """
+
+    if os.path.isfile(path):
+        catalogue = pd.read_csv(path, dtype={'id': str})
+        catalogue = catalogue[catalogue['id'] != row['id'].iloc[0]]
+        row = pd.concat([catalogue, row], ignore_index=True)
+    row.to_csv(path, index=False)
+
+
 def _prior_range(value):
     """ Lowest and highest values a mimical prior entry allows: the bounds
     of a Prior (its 0.1 and 99.9 percentiles if unbounded), the widest
@@ -675,80 +686,35 @@ class Fit(Likelihood):
         if save_plots:
             self.save_plots()
 
-    def save_catalogue(self):
-        """ Save the 16th, 50th and 84th percentiles of the sampler
-        parameters (and, for several filters, of the model parameters in
-        each filter), with the chi-square of the maximum-likelihood
+    def catalogue_row(self):
+        """ One-row table of the 16th, 50th and 84th percentiles of the
+        sampler parameters, with the chi-square of the maximum-likelihood
         sample. """
 
         chisq, numd = self.chi_squared(self.max_like_sample)
-        fit_stats = {'chisq': chisq, 'numd': numd,
-                     'red_chisq': chisq / (numd - self.phandler.ndim),
-                     'success': self.success}
-
-        # Sampler parameters
         quan = np.percentile(self.samples, q=(16, 50, 84), axis=0)
-        dic = {"id": self.id}
+        row = {"id": str(self.id)}
         for i, key in enumerate(self.sampler_prior_keys):
-            dic[key + "_16"] = [quan[0, i]]
-            dic[key + "_50"] = [quan[1, i]]
-            dic[key + "_84"] = [quan[2, i]]
-        df1 = pd.DataFrame({**dic, **fit_stats})
+            row[key + "_16"] = quan[0, i]
+            row[key + "_50"] = quan[1, i]
+            row[key + "_84"] = quan[2, i]
+        row.update({'chisq': chisq, 'numd': numd,
+                    'red_chisq': chisq / (numd - self.phandler.ndim),
+                    'success': self.success})
+        return pd.DataFrame([row])
 
-        # Model parameters in each filter
-        samp_filt = np.array([self.phandler.revert(p) for p in self.samples])
-        quan = np.percentile(samp_filt, q=(16, 50, 84), axis=0)
-        dic = {"id": self.id}
-        for j, filter_name in enumerate(self.filter_names):
-            for i, key in enumerate(self.mimical_keys):
-                dic[f"{key}_{filter_name}_16"] = [quan[0, j, i]]
-                dic[f"{key}_{filter_name}_50"] = [quan[1, j, i]]
-                dic[f"{key}_{filter_name}_84"] = [quan[2, j, i]]
-        df2 = pd.DataFrame({**dic, **fit_stats})
+    def save_catalogue(self):
+        """ Save catalogue_row to <id>.csv, or for a run tag into the
+        run's catalogue. """
 
-        # Define catalogue output directory
         cat_dir = os.path.join(dir_path, 'mimical_output', 'cats')
-        os.makedirs(cat_dir, exist_ok=True)
-
-        # If not part of a catalogue fit, save individual results
         if self.runtag == '':
-
-            df1.to_csv(os.path.join(cat_dir, f'{self.id}.csv'),
-                       index=False)
-
-            if len(self.wavs) > 1:
-                df2.to_csv(os.path.join(cat_dir, f'{self.id}_perfilter.csv'),
-                           index=False)
-
-        # If part of a catalogue fit, update or append results
+            self.catalogue_row().to_csv(
+                os.path.join(cat_dir, f'{self.id}.csv'), index=False)
         else:
-
-            def update_catalogue(df, path):
-                """Create or update a catalogue using unique object IDs."""
-
-                df = df.copy()
-                df['id'] = df['id'].astype(str)
-
-                if os.path.isfile(path):
-                    existing = pd.read_csv(path, dtype={'id': str})
-
-                    # Remove existing entries for the current object
-                    existing = existing[~existing['id'].isin(df['id'])]
-
-                    # Append updated measurements
-                    df = pd.concat([existing, df], ignore_index=True)
-
-                df.to_csv(path, index=False)
-
-            # Define catalogue filenames
-            basename = f'{self.runtag}{self.rank}'.lstrip('/')
-
-            update_catalogue(df1, os.path.join(cat_dir, f'{basename}.csv'))
-
-            if len(self.wavs) > 1:
-                update_catalogue(df2,
-                                 os.path.join(cat_dir,
-                                              f'{basename}_perfilter.csv'))
+            name = f'{self.runtag}{self.rank}'.lstrip('/')
+            add_to_catalogue(self.catalogue_row(),
+                             os.path.join(cat_dir, f'{name}.csv'))
 
     def save_model(self):
         """ Save the maximum-likelihood model image (without background)
