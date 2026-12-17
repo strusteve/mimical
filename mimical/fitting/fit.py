@@ -1,3 +1,4 @@
+import math
 import numpy as np
 import matplotlib.pyplot as plt
 import corner
@@ -40,12 +41,12 @@ def _prior_range(value):
         ranges = [_prior_range(v) for v in value]
         return min(r[0] for r in ranges), max(r[1] for r in ranges)
     if isinstance(value, Prior):
-        lo, hi = value(np.array([0.0, 1.0]))
-        if not np.isfinite(lo):
-            lo = value(1e-3)
-        if not np.isfinite(hi):
-            hi = value(1 - 1e-3)
-        return float(lo), float(hi)
+        lo, hi = value([0.0, 1.0]).tolist()
+        if not math.isfinite(lo):
+            lo = float(value(1e-3))
+        if not math.isfinite(hi):
+            hi = float(value(1 - 1e-3))
+        return lo, hi
     if isinstance(value, tuple):
         return tuple(value[0])
     values = np.asarray(value, dtype=float)

@@ -1,29 +1,24 @@
 import math
-import numpy as np
 import torch
-from scipy.special import ndtri as _ndtri_np
 
 
 class Prior(object):
     """ Base class for Mimical priors.
 
     A prior maps a unit-cube value u in (0, 1) to a parameter value through
-    its quantile function (inverse CDF). Calling it works on floats, numpy
-    arrays (as used by the nested sampler) and torch tensors (differentiably,
-    as used by gradient-based samplers). """
+    its quantile function (inverse CDF), in torch (differentiably). Floats
+    and arrays are converted to a float64 tensor. """
 
     def __call__(self, u):
-        if isinstance(u, torch.Tensor):
-            return self._quantile(u, torch, torch.special.ndtri)
-        return self._quantile(np.asarray(u, dtype=float), np, _ndtri_np)
+        return self._quantile(torch.as_tensor(u, dtype=torch.float64))
 
-    def _quantile(self, u, xp, ndtri):
+    def _quantile(self, u):
         raise NotImplementedError
 
-    def sample(self, size=None, rng=None):
-        """ Draw random samples from the prior. """
-        rng = np.random.default_rng(rng)
-        return self(rng.uniform(size=size))
+    def sample(self, size=(), generator=None):
+        """ Draw random samples from the prior (a torch tensor). """
+        return self(torch.rand(size, dtype=torch.float64,
+                               generator=generator))
 
     def __repr__(self):
         args = ", ".join(f"{k}={v:g}" for k, v in vars(self).items()
@@ -39,7 +34,7 @@ class Uniform(Prior):
             raise ValueError("Uniform prior needs high > low.")
         self.low, self.high = float(low), float(high)
 
-    def _quantile(self, u, xp, ndtri):
+    def _quantile(self, u):
         return self.low + (self.high - self.low) * u
 
 
@@ -52,8 +47,8 @@ class LogUniform(Prior):
         self.low, self.high = float(low), float(high)
         self._la, self._lb = math.log(low), math.log(high)
 
-    def _quantile(self, u, xp, ndtri):
-        return xp.exp(self._la + (self._lb - self._la) * u)
+    def _quantile(self, u):
+        return torch.exp(self._la + (self._lb - self._la) * u)
 
 
 class Normal(Prior):
@@ -64,15 +59,15 @@ class Normal(Prior):
             raise ValueError("Normal prior needs sigma > 0.")
         self.mu, self.sigma = float(mu), float(sigma)
 
-    def _quantile(self, u, xp, ndtri):
-        return self.mu + self.sigma * ndtri(u)
+    def _quantile(self, u):
+        return self.mu + self.sigma * torch.special.ndtri(u)
 
 
 class TruncatedNormal(Prior):
     """ Gaussian with mean mu and standard deviation sigma, truncated to
     [low, high]. """
 
-    def __init__(self, mu, sigma, low=-np.inf, high=np.inf):
+    def __init__(self, mu, sigma, low=-math.inf, high=math.inf):
         if not sigma > 0:
             raise ValueError("TruncatedNormal prior needs sigma > 0.")
         if not high > low:
@@ -83,9 +78,9 @@ class TruncatedNormal(Prior):
         self._ca = cdf((self.low - self.mu) / self.sigma)
         self._cb = cdf((self.high - self.mu) / self.sigma)
 
-    def _quantile(self, u, xp, ndtri):
-        return self.mu + self.sigma * ndtri(self._ca
-                                            + (self._cb - self._ca) * u)
+    def _quantile(self, u):
+        u = self._ca + (self._cb - self._ca) * u
+        return self.mu + self.sigma * torch.special.ndtri(u)
 
 
 class LogNormal(Prior):
@@ -97,8 +92,8 @@ class LogNormal(Prior):
             raise ValueError("LogNormal prior needs sigma > 0.")
         self.mu, self.sigma = float(mu), float(sigma)
 
-    def _quantile(self, u, xp, ndtri):
-        return xp.exp(self.mu + self.sigma * ndtri(u))
+    def _quantile(self, u):
+        return torch.exp(self.mu + self.sigma * torch.special.ndtri(u))
 
 
 def check_prior(value, label):
