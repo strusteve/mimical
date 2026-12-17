@@ -9,17 +9,18 @@ import torch
 from nautilus import Sampler
 
 
-def nested(prior, log_like, ndim, n_live=1000, pool=None,
+def nested(prior, log_like, ndim, n_live=1000, pool=None, periodic=None,
            timeout=np.inf, verbose=True):
     """ Nested sampling with Nautilus.
 
     prior maps a point in the unit cube to sampler parameters, and log_like
-    gives their log-likelihood. timeout is in minutes. Returns whether the
-    run finished, and the weighted posterior: points, log-weights and
-    log-likelihoods. """
+    gives their log-likelihood. periodic lists the unit-cube dimensions
+    that wrap around (e.g. position angles). timeout is in minutes. Returns
+    whether the run finished, and the weighted posterior: points,
+    log-weights and log-likelihoods. """
 
     sampler = Sampler(prior, log_like, n_live=n_live, pool=pool,
-                      n_dim=ndim)
+                      n_dim=ndim, periodic=periodic)
     success = sampler.run(verbose=verbose, timeout=timeout * 60)
     points, log_w, log_l = sampler.posterior()
 

@@ -32,9 +32,24 @@ samplers:
 
 * ``mimical.Uniform(low, high)``
 * ``mimical.LogUniform(low, high)``
+* ``mimical.UniformDisk(high)``: for ``ellip``, uniform over the disk of
+  shapes ``ellip (cos 2 theta, sin 2 theta)`` with ``ellip <= high``, so
+  every elongation and orientation is equally likely (density
+  ``2 ellip / high^2``)
 * ``mimical.Normal(mu, sigma)``
 * ``mimical.TruncatedNormal(mu, sigma, low, high)``
 * ``mimical.LogNormal(mu, sigma)``
+
+Ellipticity and position angle
+------------------------------
+
+``theta = 0`` and ``theta = pi`` are the same orientation. So when a
+source's ``theta`` prior covers 0 to pi (e.g. ``Uniform(0, np.pi)``), both
+samplers let ``theta`` wrap around rather than stop at an edge, for any
+submodel with parameters named ``ellip`` and ``theta``. This needs
+``ellip`` and ``theta`` set the same way (both shared, or both per filter);
+otherwise, e.g. with wavelength relationships, ``theta`` is bounded as
+usual. ``UniformDisk`` requires the wrap-around.
 
 Variation between filters
 -------------------------
@@ -58,7 +73,7 @@ Variation between filters
     source_1['n'] = ((0.1, 10), 'power-law', (-3, 3))
     source_1['x_0'] = Normal(50, 3)
     source_1['y_0'] = Normal(50, 3)
-    source_1['ellip'] = Uniform(0, 0.9)
+    source_1['ellip'] = mimical.UniformDisk(0.8)
     source_1['theta'] = Uniform(0, np.pi)
 
     mimical_prior = {}

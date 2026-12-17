@@ -3,7 +3,13 @@ import torch
 import matplotlib.pyplot as plt
 from .prior_relationships import (polynomial, polynomial_values,
                                   powerlaw, powerlaw_values)
-from .distributions import check_prior
+from .distributions import UniformDisk, check_prior
+
+
+def _spans_period(prior):
+    """ Whether a prior covers exactly one period of theta (pi). """
+    low, high = prior([0.0, 1.0]).tolist()
+    return np.isclose(high - low, np.pi)
 
 
 class PriorStep(object):
@@ -91,6 +97,8 @@ class PriorHandler(object):
         self._steps, self.n_params_per_source = self._compile()
         self.nparam, self.ndim, self.keys, self.smask = \
             self.calculate_dimensionality()
+        self.angle_pairs = self._angle_pairs()
+        self.periodic = [i_theta for _, i_theta in self.angle_pairs]
 
         if np.any(np.diff(self.wavs) <= 0):
             raise ValueError("Wavelengths must be strictly increasing.")
@@ -221,6 +229,53 @@ class PriorHandler(object):
             cols.append(step.to_col(theta[i:i + step.n_theta]))
             i += step.n_theta
         return torch.stack(cols, dim=1)
+
+    def _angle_pairs(self):
+        """ Unit-cube indices (i_ellip, i_theta) of the ellip and theta of
+        each source (or of each filter, if both are per filter) whose theta
+        prior covers one period, pi. These theta wrap around (see
+        unit_cube). """
+
+        # Unit-cube index and prior of each fitted parameter, by name
+        fitted, i = {}, 0
+        for step in self._steps:
+            if step.theta_kind == 'prior':
+                for k, (key, prior) in enumerate(zip(step.keys, step.data)):
+                    fitted[key] = (i + k, prior)
+            i += step.n_u
+
+        pairs = []
+        for key, (i_ellip, ellip) in fitted.items():
+            if ':ellip' not in key:
+                continue
+            i_theta, theta = fitted.get(key.replace(':ellip', ':theta'),
+                                        (None, None))
+            if theta is not None and _spans_period(theta):
+                pairs.append((i_ellip, i_theta))
+            elif isinstance(ellip, UniformDisk):
+                raise ValueError(f"{key}: UniformDisk needs a theta prior "
+                                 "from 0 to pi, set like ellip (shared or "
+                                 "per filter).")
+        return pairs
+
+    def unit_cube(self, z):
+        """ NUTS coordinates z -> unit cube u, and the log Jacobian of the
+        map. Each coordinate goes through a sigmoid, except each (ellip,
+        theta) pair, which is a point in the plane: its distance from the
+        origin sets ellip and its direction sets theta, so theta wraps
+        around and round sources sit smoothly at the origin. (A standard
+        normal point gives a uniform u: the Box-Muller transform.) """
+
+        u = torch.sigmoid(z).clone()
+        log_jac = (torch.nn.functional.logsigmoid(z)
+                   + torch.nn.functional.logsigmoid(-z))
+        for i, j in self.angle_pairs:
+            r2 = z[i] ** 2 + z[j] ** 2
+            u[i] = -torch.expm1(-r2 / 2)                         # distance
+            u[j] = 0.5 + torch.atan2(z[j], z[i]) / (2 * np.pi)   # direction
+            log_jac[i] = -r2 / 2 - np.log(2 * np.pi)
+            log_jac[j] = 0
+        return u, log_jac.sum()
 
     def calculate_dimensionality(self):
         """ Number of sampler parameters (theta, including fixed values),

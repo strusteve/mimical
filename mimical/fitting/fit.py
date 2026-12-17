@@ -435,7 +435,8 @@ class Fit(Likelihood):
              self.raw_log_l) = nested(
                 self.phandler.sampler_prior, self.nested_log_likelihood,
                 self.phandler.ndim, n_live=n_live, pool=pool,
-                timeout=timeout, verbose=verbose_sampler)
+                periodic=self.phandler.periodic, timeout=timeout,
+                verbose=verbose_sampler)
             self.sampling_time = (time.time() - t0) / 60
 
             # Save the complete weighted posterior
@@ -561,9 +562,9 @@ class Fit(Likelihood):
             accept = result['accept']
 
             # Convert to sampler parameters and record log-likelihoods
-            u = torch.sigmoid(z).numpy()
+            u = torch.stack([self.phandler.unit_cube(zi)[0] for zi in z])
             self.raw_points = np.array([self.phandler.sampler_prior(ui)
-                                        for ui in u])
+                                        for ui in u.numpy()])
             with torch.no_grad():
                 self.raw_log_l = np.array([
                     float(self.log_likelihood(torch.as_tensor(t)))

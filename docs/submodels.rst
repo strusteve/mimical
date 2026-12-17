@@ -4,7 +4,9 @@ Custom submodels
 A submodel is a class with:
 
 * ``param_names``: list of parameter names, in order. These are the keys
-  expected in the source's prior dictionary.
+  expected in the source's prior dictionary. Name the ellipticity and
+  position angle (radians, period pi) ``ellip`` and ``theta`` so that
+  ``theta`` is sampled periodically (see :doc:`prior`).
 * ``update_parameters(parameters)``: takes a ``torch`` tensor of shape
   ``(n_filters, n_params)``.
 * ``evaluate(x, y)``: surface brightness at pixel coordinates ``x``, ``y``

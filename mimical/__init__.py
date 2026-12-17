@@ -11,7 +11,7 @@ from .models import Sersic, Point
 from .models import Kernels
 from .models import remove_noise_floor
 
-from .priors import (Prior, Uniform, LogUniform, Normal,
+from .priors import (Prior, Uniform, LogUniform, UniformDisk, Normal,
                      TruncatedNormal, LogNormal)
 
 __all__ = [
@@ -29,6 +29,7 @@ __all__ = [
     "Prior",
     "Uniform",
     "LogUniform",
+    "UniformDisk",
     "Normal",
     "TruncatedNormal",
     "LogNormal",

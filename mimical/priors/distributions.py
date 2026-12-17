@@ -51,6 +51,19 @@ class LogUniform(Prior):
         return torch.exp(self._la + (self._lb - self._la) * u)
 
 
+class UniformDisk(Prior):
+    """ Ellipticity prior: every shape (elongation and orientation) with
+    ellip <= high is equally likely. Density 2 ellip / high^2. """
+
+    def __init__(self, high):
+        if not 0 < high < 1:
+            raise ValueError("UniformDisk prior needs 0 < high < 1.")
+        self.high = float(high)
+
+    def _quantile(self, u):
+        return self.high * torch.sqrt(u)
+
+
 class Normal(Prior):
     """ Gaussian with mean mu and standard deviation sigma. """
 
@@ -103,7 +116,8 @@ def check_prior(value, label):
     if callable(value) and not isinstance(value, Prior):
         raise TypeError(
             f"Prior '{label}' must be a Mimical prior (mimical.Uniform, "
-            "LogUniform, Normal, TruncatedNormal or LogNormal), not "
+            "LogUniform, UniformDisk, Normal, TruncatedNormal or "
+            "LogNormal), not "
             f"{value!r}. For example, replace "
             "scipy.stats.uniform(lo, hi - lo).isf with "
             "mimical.Uniform(lo, hi).")

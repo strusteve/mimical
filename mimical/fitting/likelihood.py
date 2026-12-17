@@ -193,13 +193,11 @@ class Likelihood:
 
     def nuts_log_posterior(self, z):
         """ Log posterior (torch scalar, differentiable) in the unconstrained
-        space z used by NUTS, where the unit cube is u = sigmoid(z). The
-        prior is uniform in u, so the posterior is the log-likelihood plus
-        the log Jacobian of the sigmoid, sum log(u (1 - u)). """
+        space z used by NUTS (see PriorHandler.unit_cube). The prior is
+        uniform in the unit cube u, so the posterior is the log-likelihood
+        plus the log Jacobian of the map from z to u. """
 
-        u = torch.sigmoid(z)
-        log_jac = torch.sum(torch.nn.functional.logsigmoid(z)
-                            + torch.nn.functional.logsigmoid(-z))
+        u, log_jac = self.phandler.unit_cube(z)
         return self.log_likelihood(self.phandler.sampler_prior(u)) + log_jac
 
     def chi_squared(self, theta):
