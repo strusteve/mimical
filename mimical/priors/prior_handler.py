@@ -277,6 +277,19 @@ class PriorHandler(object):
             log_jac[j] = 0
         return u, log_jac.sum()
 
+    def centre_angles(self, samples):
+        """ Shift each periodic theta in samples (n_samples, nparam) by
+        multiples of pi to within pi/2 of its circular mean, so that a
+        posterior crossing theta = 0 = pi has meaningful percentiles. The
+        model is unchanged: theta and theta + pi are the same orientation. """
+
+        samples = samples.copy()
+        for i in np.flatnonzero(self.smask)[self.periodic]:
+            mean = np.angle(np.mean(np.exp(2j * samples[:, i]))) / 2
+            samples[:, i] = mean + (samples[:, i] - mean + np.pi / 2) \
+                % np.pi - np.pi / 2
+        return samples
+
     def calculate_dimensionality(self):
         """ Number of sampler parameters (theta, including fixed values),
         sampling dimensionality, theta names, and a mask of which theta

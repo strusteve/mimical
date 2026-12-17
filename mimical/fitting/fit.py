@@ -645,7 +645,7 @@ class Fit(Likelihood):
                                    replace=True,
                                    p=self.weights)
 
-        self.samples = self.raw_points[indices]
+        self.samples = self.phandler.centre_angles(self.raw_points[indices])
         self.log_l = self.raw_log_l[indices]
 
         terminal.section(f"Mimical | Results for {self.id}",
