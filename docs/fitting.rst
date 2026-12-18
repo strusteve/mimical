@@ -66,8 +66,10 @@ Nested sampling (``run_nested``)
   precision the model images are rendered in (see :doc:`parallelisation`).
 * ``timeout = np.inf``: time limit in minutes.
 * ``rotmethod = 'bicubic'``: PSF rotation, one of ``'bilinear'``,
-  ``'bicubic'``, ``'fourier'`` (exact for Nyquist-sampled PSFs, slower) or
-  ``'intersection'``.
+  ``'bicubic'``, ``'fourier'`` (exact for Nyquist-sampled PSFs; with
+  ``psf_pa`` fitted, about 2x the cost per call for a native PSF and 9x for
+  a 4x oversampled one) or ``'intersection'``. With ``psf_pa`` fixed the
+  PSF is rotated once.
 * ``corrkernel = Kernels.matern52``: correlation kernel; also
   ``independent``, ``triang``, ``sqexp`` and ``matern32``. Widths are not
   comparable between kernels.
@@ -89,6 +91,10 @@ No-U-Turn sampling (``run_nuts``)
   correlations between parameters (``False`` adapts only the diagonal).
 * ``init_mass = True``: initialise the mass matrix from the posterior
   curvature at the starting point.
+* ``n_init = 16``, ``init_steps = 200``: random starts, and L-BFGS
+  iterations from each, used to find the starting point.
+* ``target_accept_prob = 0.8``, ``max_tree_depth = 10``: NUTS settings.
+* ``seed = None``: random seed.
 
 Automatic rendering
 -------------------
@@ -107,7 +113,8 @@ The core extends to ``max(4 / (1 - ellip), min(8 r_eff, core_cap))`` pixels
 along the major axis, then fades over ``core_fade_width / (1 - ellip)``
 pixels. With the defaults, the PSF-convolved image is accurate to a fraction
 ε ≤ 1e-6 (root-sum-square) for Sérsic profiles with n 0.1-10, ellip ≤ 0.8 and
-r_eff 0.1-30 pixels, for any PSF sampled at or above Nyquist. This biases each
+r_eff 0.1-30 pixels, for any PSF sampled at or above Nyquist (at the image's
+pixel scale, or finer with ``psf_oversample``). This biases each
 parameter by at most ε × S/N standard deviations. Mimical warns if the priors
 extend beyond this range; larger sources need larger ``core_cap`` and
 ``core_fade_width``.

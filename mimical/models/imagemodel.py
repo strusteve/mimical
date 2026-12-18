@@ -68,7 +68,7 @@ class ImageModel(object):
     rotmethod : str
         How the PSF is rotated by psf_pa (see models.Rotator): 'bicubic'
         (default) or 'bilinear' interpolation, 'fourier' (exact for
-        Nyquist-sampled PSFs) or 'intersection' (pixel overlaps).
+        Nyquist-sampled PSFs, slower) or 'intersection' (pixel overlaps).
 
     device, dt : torch.device, torch.dtype
         Device and precision of the rendering. Default float64; MPS

@@ -12,7 +12,8 @@ multiple-component models. The remaining keys are:
     The background level. Set to zero if you trust the background
     subtraction.
 ``rms``
-    The sky background RMS noise. ``'infer'`` estimates it from the image.
+    The sky background RMS noise. ``'infer'`` estimates it from the image
+    (the median of SourceExtractor's RMS map; needs ``sex``).
 ``counts_per_flux``
     Associates Poisson uncertainty with the model. Set it to a large number,
     e.g. ``1e50``, to ignore Poisson noise.

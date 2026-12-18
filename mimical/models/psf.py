@@ -55,7 +55,7 @@ def prepare_psfs(psfs, oversample, cutoff=None, taper=10):
     """ The PSF of each filter, ready for ImageModel: its noise floor
     removed above cutoff (if given, see remove_noise_floor), tapered at its
     edges (see taper_edges), normalised, and padded with zeros about its
-    centre to a shape common to all filters. Returns a float64 tensor
+    centre to a square common to all filters. Returns a float64 tensor
     (filters, H, W), the highest frequency each PSF holds, and the largest
     PSF half-width (image pixels).
 
@@ -83,9 +83,9 @@ def prepare_psfs(psfs, oversample, cutoff=None, taper=10):
         band.append(m / 2 if not np.isfinite(c) else min(m / 2, 1.2 * c))
         half_width = max(half_width, int(np.ceil(max(psf.shape) // 2 / m)))
 
-    # Pad every stamp about its centre to the largest height and width
-    h = max(s.shape[0] for s in stamps)
-    w = max(s.shape[1] for s in stamps)
+    # Pad every stamp about its centre to a common square (as Fourier
+    # rotation needs), as large as the largest stamp
+    h = w = max(max(s.shape) for s in stamps)
     stamps = [torch.nn.functional.pad(
         s, ((w - s.shape[1]) // 2,) * 2 + ((h - s.shape[0]) // 2,) * 2)
         for s in stamps]

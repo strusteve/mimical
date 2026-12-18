@@ -25,8 +25,9 @@ vectorised with PyTorch across filters and pixels. Two arguments of
 
 While the likelihood is always evaluated in float64 on the CPU, the models
 can be rendered in float32 (required on MPS, which has no float64): it is
-faster and only changes the log likelihood by about 1e-3, with no
-measurable change to the posterior.
+faster and, near the best fit, changes the log likelihood by a few
+thousandths (at most a few hundredths), with no measurable change to the
+posterior.
 
 For example, a multi-band NUTS fit on an Apple Silicon GPU::
 

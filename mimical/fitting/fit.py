@@ -532,11 +532,12 @@ class Fit(Likelihood):
             the nearest pixel, which has no gradient in x_0 and y_0.
 
         rotmethod : str
-            PSF rotation; must be smooth in psf_pa, so 'bicubic' or
-            'fourier' (or a fixed psf_pa). 'fourier' is exact for
+            PSF rotation; must be smooth in psf_pa, so 'bicubic' (default)
+            or 'fourier' (or a fixed psf_pa). 'fourier' is exact for
             Nyquist-sampled PSFs (errors ~1e-3 of the peak, against ~3e-2
-            for bicubic) but costs ~20 ms per band per gradient for a
-            101 px PSF, against <1 ms.
+            for bicubic), but with psf_pa fitted it is slower: ~2x the cost
+            of a gradient for a 101 px PSF, ~9x for a 4x oversampled one.
+            With psf_pa fixed the PSF is rotated once.
 
         core_cap, core_fade_width : float
             Size of the core for the 'auto' method (see run_nested).
@@ -547,7 +548,8 @@ class Fit(Likelihood):
             float64. torch.float32 is ~1.7x faster on the CPU and is
             required on MPS (Apple Silicon GPUs); it changes the model
             images by ~1e-6 of their root-sum-square and the log
-            likelihood by ~1e-3, with no measurable change to the
+            likelihood near the best fit by a few thousandths (at most a
+            few hundredths), with no measurable change to the
             posterior (see the GPU documentation).
 
         n_init, init_steps : int
