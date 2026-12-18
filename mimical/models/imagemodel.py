@@ -1,6 +1,6 @@
 from .rotationmodels import Rotator
 from .auto_render import AutoRenderer, largest_core
-from .psf import taper_edges
+from .psf import prepare_psfs
 from functools import partial
 import numpy as np
 import torch
@@ -26,9 +26,24 @@ class ImageModel(object):
         List of submodels used in the fit (e.g. for two component Sersic this
         is [Sersic(), Sersic()]).
 
-    psf : 3dtensor or None
-        The PSF of each filter, shape (filters, H, W), with H and W odd.
-        None renders the submodels without convolution.
+    psf : list of 2D arrays, or None
+        The PSF of each filter, with odd height and width, centred on its
+        central pixel; filters may have different shapes. None renders the
+        submodels without convolution.
+
+    psf_oversample : float or list of floats
+        PSF pixels per image pixel (one value, or one per filter): 1
+        (default) for PSFs at the image's pixel scale, e.g. 4 for a PSF
+        sampled 4 times more finely. A PSF finer than the image can hold
+        frequencies above the image's Nyquist limit (e.g. for JWST's
+        short-wavelength filters at 0.03"), which the image receives as
+        aliases (see psf_convolve); these need oversample='auto'.
+
+    psf_cutoff : float, list of floats or None
+        Diffraction limit D / lambda of each PSF in cycles per image pixel.
+        If given, PSF power above it is removed (see
+        models.psf.remove_noise_floor), and only the alias orders it
+        reaches are rendered. None (default) uses the PSFs as given.
 
     oversample : 'auto', int, list of ints or None
         How the submodels are integrated over the pixels. 'auto' (default)
@@ -77,24 +92,26 @@ class ImageModel(object):
         pixels; larger sources need larger values.
 
     psf_pixel_box : bool
-        Whether the PSF contains the pixel average, as empirical and
-        detector-sampled PSFs do. If True (default), the one-pixel box is
-        divided out of its Fourier transform on the FFT grid, because the
-        model is already integrated over each pixel. Set False for PSFs
-        that are point samples, or with oversample=None.
+        Whether the PSF contains the average over an image pixel, as
+        empirical PSFs do (at any sampling: an oversampled empirical PSF
+        samples the pixel-averaged PSF more finely). If True (default), the
+        model is then not integrated over the pixels a second time. Set
+        False for PSFs without it (e.g. simulated PSFs), or with
+        oversample=None.
 
     psf_taper : int or None
-        Width (pixels) over which the PSF stamp is tapered smoothly to zero
-        at its edges (see models.psf.taper_edges), so that sub-pixel shifts
-        of compact sources do not depend on the FFT grid size. None or 0
-        for no taper.
+        Width (image pixels) over which the PSF stamp is tapered smoothly
+        to zero at its edges (see models.psf.taper_edges), so that
+        sub-pixel shifts of compact sources do not depend on the FFT grid
+        size. None or 0 for no taper.
     """
 
     def __init__(self, x, y, submodels, psf, oversample='auto',
                  oversample_bl=None, oversample_radii=None,
                  rotmethod='bicubic', device=torch.device('cpu'),
                  dt=torch.float64, pad=None, ellip_max=0.8, core_cap=24.,
-                 core_fade_width=20., psf_pixel_box=True, psf_taper=10):
+                 core_fade_width=20., psf_pixel_box=True, psf_taper=10,
+                 psf_oversample=1, psf_cutoff=None):
 
         if torch.device(device).type == 'mps' and dt == torch.float64:
             raise ValueError("MPS (Apple Silicon GPUs) has no float64: "
@@ -103,12 +120,22 @@ class ImageModel(object):
         self.dt = dt
         self.psf_pixel_box = psf_pixel_box
 
+        # The PSFs on a common stamp, the alias orders they reach (see
+        # psf_convolve) and their half-width
+        if psf is not None:
+            psf, band, half_width = prepare_psfs(psf, psf_oversample,
+                                                 psf_cutoff, psf_taper)
+            self.psf = psf.to(self.dt).to(self.device)
+            self.psf_oversample = torch.tensor(
+                np.broadcast_to(psf_oversample, (len(psf),)),
+                dtype=torch.float64)
+            self.n_alias = int(np.ceil(float(band.max()) - 0.5))
+        else:
+            self.psf, self.n_alias, half_width = None, 0, 0
+
         # Pad the grid by whole pixels on every side (see render)
-        if psf is None:
-            pad = 0
-        elif pad is None:
-            pad = psf.shape[-1] // 2
-        self.pad = pad
+        self.pad = half_width if pad is None else pad
+        pad = self.pad
         self.height, self.width = len(y), len(x)
         steps = torch.arange(1, pad + 1)
         x = torch.cat([x[0] - steps.flip(0), x, x[-1] + steps])
@@ -124,32 +151,16 @@ class ImageModel(object):
                                                           self.y,
                                                           indexing='xy')
 
+        # Circular convolution. Light wraps around the FFT grid, but only
+        # into the padding (removed after convolving) as long as the grid
+        # is at least the image plus pad + PSF half-width
+        height, width = self.base_xgrid.shape
         if psf is not None:
-            self.psf = psf.to(self.dt).to(self.device)
-            if psf_taper:
-                self.psf = taper_edges(self.psf, psf_taper)
-
-            height, width = self.base_xgrid.shape
-            ph, pw = self.psf.shape[-2:]
-            if ph % 2 == 0 or pw % 2 == 0:
-                raise ValueError("PSF dimensions must be odd to ensure "
-                                 "unambiguous pixel centring.")
-
-            # Circular convolution. Light wraps around the FFT grid, but
-            # only into the padding (removed after convolving) as long as
-            # the grid is at least the image plus pad + PSF half-width
-            self.fft_shape = (
-                next_fast_len(height + max(0, ph // 2 - pad), real=True),
-                next_fast_len(width + max(0, pw // 2 - pad), real=True))
-            self.psf_fft = self.psf_transform(self.psf)
-
+            self._set_grid(tuple(
+                next_fast_len(n + max(0, half_width - pad), real=True)
+                for n in (height, width)))
         else:
-            self.psf = psf
-            self.fft_shape = self.base_xgrid.shape
-
-        # Fourier transform of the PSF last rotated without a gradient, and
-        # its angles (see render)
-        self._rotated_key, self._rotated_fft = None, None
+            self.fft_shape = (height, width)
 
         self.ellip_max = ellip_max
         self.core_cap, self.core_fade_width = core_cap, core_fade_width
@@ -183,6 +194,10 @@ class ImageModel(object):
                             oversample_radii=None):
         """ Update the oversampling parameters. """
 
+        if oversample != 'auto' and self.n_alias > 0:
+            raise ValueError("A PSF holding frequencies above the image's "
+                             "Nyquist limit (see psf_oversample) needs "
+                             "oversample='auto'.")
         self.oversample = oversample
         self.oversample_bl = oversample_bl
         self.oversample_radii = oversample_radii
@@ -211,12 +226,10 @@ class ImageModel(object):
                              "use an integer oversample or None.")
         r_max = largest_core(self.ellip_max, cap=self.core_cap,
                              fade_width=self.core_fade_width)
-        self.fft_shape = tuple(
+        self._set_grid(tuple(
             max(n, next_fast_len(int(np.ceil(size + self.pad + r_max)),
                                  real=True))
-            for n, size in zip(self.fft_shape, (self.height, self.width)))
-        self.psf_fft = self.psf_transform(self.psf)
-        self._rotated_key = None
+            for n, size in zip(self.fft_shape, (self.height, self.width))))
         self.auto_renderer = AutoRenderer(self, r_max, cap=self.core_cap,
                                           fade_width=self.core_fade_width)
 
@@ -234,6 +247,8 @@ class ImageModel(object):
             if self.psf is None:
                 return model_image
             spectrum = torch.fft.rfft2(model_image, s=self.fft_shape)
+            if self.psf_pixel_box:
+                spectrum = spectrum / self.pixel_box()
 
         # Rotate the PSF if desired, then convolve. Without a gradient
         # (psf_pa fixed) the rotated PSF is kept and reused while psf_pa is
@@ -258,18 +273,51 @@ class ImageModel(object):
         psf_rot = psf_rot / torch.sum(psf_rot, (1, 2))[:, None, None]
         return self.psf_transform(psf_rot)
 
+    def _set_grid(self, fft_shape):
+        """ Set the FFT grid, its frequencies fy, fx (cycles per image
+        pixel) with every alias order (see psf_convolve), and the PSF's
+        transform there. """
+
+        self.fft_shape = fft_shape
+        k = torch.arange(-self.n_alias, self.n_alias + 1)[:, None]
+        fy = (k + torch.fft.fftfreq(fft_shape[0])).reshape(-1, 1)
+        fx = (k + torch.fft.rfftfreq(fft_shape[1])).reshape(1, -1)
+        self.fy = fy.to(self.dt).to(self.device)
+        self.fx = fx.to(self.dt).to(self.device)
+
+        # Fourier phases of the PSF pixels about the PSF centre, for
+        # psf_transform (in float64: the phases are large), and the band
+        # each filter's PSF sampling holds: |f| up to half its sampling rate
+        cdt = torch.complex64 if self.dt == torch.float32 else torch.complex128
+
+        def phases(f, n):
+            pos = (torch.arange(n) - n // 2) / self.psf_oversample[:, None]
+            phase = torch.exp(-2j * torch.pi * f.reshape(1, -1, 1)
+                              * pos[:, None, :])
+            return phase.to(cdt).to(self.device)
+
+        self._phase_y = phases(fy, self.psf.shape[-2])
+        self._phase_x = phases(fx, self.psf.shape[-1])
+        half = self.psf_oversample[:, None, None] / 2
+        self._band = ((fy >= -half) & (fy < half) & (fx > -half)
+                      & (fx <= half)).to(self.device)
+        self.psf_fft = self.psf_transform(self.psf)
+        self._rotated_key, self._rotated_fft = None, None
+
     def psf_transform(self, psf):
-        """ Fourier transform of the PSF on the FFT grid. If psf_pixel_box,
-        the one-pixel box the PSF contains is divided out, since the model
-        is already integrated over each pixel. """
-        psf_fft = torch.fft.rfft2(psf, s=self.fft_shape)
-        if self.psf_pixel_box:
-            fy = torch.fft.fftfreq(self.fft_shape[0], dtype=self.dt,
-                                   device=self.device)[:, None]
-            fx = torch.fft.rfftfreq(self.fft_shape[1], dtype=self.dt,
-                                    device=self.device)[None, :]
-            psf_fft = psf_fft / (torch.sinc(fy) * torch.sinc(fx))
-        return psf_fft
+        """ Fourier transform of the PSF at the frequencies fy, fx, from its
+        pixels (1 / psf_oversample image pixels apart) about its centre. A
+        sampled PSF repeats in frequency, so each filter keeps only the
+        band its sampling holds. """
+
+        psf_fft = (self._phase_y @ psf.to(self._phase_y.dtype)
+                   @ self._phase_x.transpose(1, 2))
+        return psf_fft * self._band
+
+    def pixel_box(self):
+        """ Fourier transform of the one-pixel box at the frequencies
+        fy, fx. """
+        return torch.sinc(self.fy) * torch.sinc(self.fx)
 
     def evaluate_over_grid(self, model):
         """ Pixel values of a submodel over the padded grid, by the
@@ -386,14 +434,18 @@ class ImageModel(object):
         return model_image
 
     def psf_convolve(self, spectrum, psf_fft):
-        """ Convolve the model image, given by its Fourier transform
-        (rfft2 with s=self.fft_shape), with a PSF given by its Fourier
-        transform. Returns the image without its padding. """
+        """ Convolve the model image, given by its Fourier transform at
+        fy, fx, with a PSF given by its Fourier transform there, and sample
+        it at the pixel centres. Sampling folds each frequency f + k (k an
+        integer, the alias order) onto f, so the alias orders are summed
+        before the inverse FFT. Returns the image without its padding. """
 
-        ph, pw = self.psf.shape[-2:]
-        y0 = ph // 2 + self.pad
-        x0 = pw // 2 + self.pad
+        n = 2 * self.n_alias + 1
+        ny, nx = self.fft_shape[0], self.fft_shape[1] // 2 + 1
+        image_fft = spectrum * psf_fft
+        image_fft = image_fft.reshape(
+            *image_fft.shape[:-2], n, ny, n, nx).sum((-4, -2))
+        conv_im = torch.fft.irfft2(image_fft, s=self.fft_shape)
 
-        conv_im = torch.fft.irfft2(spectrum * psf_fft, s=self.fft_shape)
-
-        return conv_im[..., y0:y0 + self.height, x0:x0 + self.width]
+        p = self.pad
+        return conv_im[..., p:p + self.height, p:p + self.width]

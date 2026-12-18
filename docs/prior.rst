@@ -55,7 +55,8 @@ Variation between filters
 -------------------------
 
 * **Constant across filters**: a single prior.
-* **Independent per filter**: a tuple of priors, one per filter.
+* **Independent per filter**: a tuple of priors, one per filter, in the
+  order of the images.
 * **Wavelength dependence**: ``(parameter bounds, 'polynomial', order)`` or
   ``(parameter bounds, 'power-law', power bounds)``. Mimical samples the
   coefficients within the permitted parameter space.
@@ -87,6 +88,7 @@ Variation between filters
 Fixing parameters
 -----------------
 
-Fix any parameter with a float/int (constant across images) or a list (one
-value per image). ``bg``, ``rms`` and ``counts_per_flux`` may also be arrays,
-or lists of arrays, with the same shape as ``images``.
+Fix any parameter with a float/int (the same in every image), or a list or
+1D array (one value per image). ``bg``, ``rms`` and ``counts_per_flux`` may
+also be maps: one 2D array (the same in every image), or a list or 3D array
+of maps (one per image). Per-image values follow the order of the images.

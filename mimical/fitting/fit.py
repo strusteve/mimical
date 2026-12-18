@@ -22,7 +22,6 @@ from ..utils import Terminal
 from ..models.imagemodel import ImageModel
 from ..models.submodels import Point
 from ..models import Kernels
-from ..models.psf import remove_noise_floor
 from .likelihood import Likelihood
 from .sampler import nested, nuts
 
@@ -97,6 +96,35 @@ def _ordered_prior(mimical_prior):
     return ordered
 
 
+def _per_filter(value):
+    """ A list with one entry per filter: a list or tuple as given, the
+    first axis of a 3D array, or a single 2D array or string for one
+    filter. """
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if isinstance(value, str) or np.ndim(value) == 2:
+        return [value]
+    return list(value)
+
+
+def _in_order(value, order):
+    """ A prior or option value with its per-filter entries in the given
+    order of the filters: a list or tuple with one entry per filter (not a
+    wavelength relationship), or an array with one value or map per filter.
+    Anything else applies to every filter and is returned as given. """
+
+    n = len(order)
+    relationship = isinstance(value, tuple) and len(value) > 1 and \
+        value[1] in ('polynomial', 'power-law')
+    if isinstance(value, (list, tuple)) and len(value) == n \
+            and not relationship:
+        return type(value)(value[i] for i in order)
+    if isinstance(value, np.ndarray) and value.ndim in (1, 3) \
+            and len(value) == n:
+        return value[order]
+    return value
+
+
 class Fit(Likelihood):
     """ Fit a singly- or multiply-imaged object with a 2D model.
 
@@ -106,32 +134,46 @@ class Fit(Likelihood):
     id : str
         An ID for the fitting run. Only really used for output files.
 
-    images : list
-        List of 2D images with slices for each filter. Must be the same shape
+    images : 2D array, or list of 2D arrays
+        The image of one filter, or of each filter, all of the same shape
         and pixel scale.
 
-    filt_list : list
-        A list of path strings to the filter transmission curve files,
-        relative to the current working directory.
+    filt_list : str, or list of str
+        Path to the filter transmission curve file of each image, relative
+        to the current working directory.
 
-    psfs : list
-        A list of PSF images with slices for each filter, normalised to one.
+    psfs : 2D array, or list of 2D arrays
+        The PSF of each image (odd height and width, centred on the central
+        pixel), of any size, at the pixel scale given by psf_oversample.
+
+    Every per-filter input (here, in the PSF options and in the prior) is
+    given in the same order, any order: they are all sorted by the
+    filters' effective wavelengths (see _in_order).
 
     psf_pixel_box : bool
-        Whether the PSFs contain the pixel average, as empirical and
-        detector-sampled PSFs do. If True (default), the one-pixel box is
-        divided out of its Fourier transform (see ImageModel), because the
-        model is already integrated over each pixel. Set
-        False for PSFs that are point samples, or with oversample=None.
+        Whether the PSFs contain the average over an image pixel, as
+        empirical PSFs do at any sampling. If True (default), the model is
+        not integrated over the pixels a second time (see ImageModel). Set
+        False for PSFs without it (e.g. simulated PSFs), or with
+        oversample=None.
 
     psf_cutoff : float, list of floats or None
-        Diffraction limit D / lambda of each PSF in cycles per pixel (one
-        value for all filters, or one per filter). If given, PSF power
+        Diffraction limit D / lambda of each PSF in cycles per image pixel
+        (one value for all filters, or one per filter). If given, PSF power
         above it is removed (see models.psf.remove_noise_floor): the noise
         floor of empirical PSFs makes sub-pixel shifts ambiguous, which
         biases bright compact sources. For JWST with 0.03" pixels,
         0.945 / (pivot wavelength in microns). None (default) uses the
         PSFs as given.
+
+    psf_oversample : float or list of floats
+        PSF pixels per image pixel (one value for all filters, or one per
+        filter): 1 (default) for PSFs at the image's pixel scale, e.g. 4
+        for a PSF sampled 4 times more finely. Filters whose PSF is
+        undersampled at the image's pixel scale (e.g. JWST's
+        short-wavelength filters at 0.03") need a finer PSF, sampled at or
+        above Nyquist, so that the aliasing of the image is modelled (see
+        ImageModel.psf_convolve).
 
     mimical_prior : dict
         The user specified prior which set out the priors for the model
@@ -166,24 +208,34 @@ class Fit(Likelihood):
     def __init__(self, id, images, filt_list, psfs, mimical_prior,
                  psf_pixel_box=True, psf_cutoff=None, se_clean=False,
                  se_maxdist=10, dilute=True, dilute_radius=3, runtag='',
-                 rank=''):
+                 rank='', psf_oversample=1):
 
         for folder in ("cats", f"models{runtag}", f"posteriors{runtag}"):
             os.makedirs(f"{dir_path}/mimical_output/{folder}", exist_ok=True)
 
-        # Set positional arguments
+        # Set positional arguments: one entry per filter
         self.id = id
-        self.images = np.array(images)
-        self.filt_list = filt_list
-        if psfs is not None:
-            if psf_cutoff is not None:
-                cutoffs = np.broadcast_to(psf_cutoff, (len(psfs),))
-                psfs = [remove_noise_floor(np.asarray(psfi, dtype=float), c)
-                        for psfi, c in zip(psfs, cutoffs)]
-            self.psfs = np.array([psfi / np.sum(psfi) for psfi in psfs])
-        else:
-            self.psfs = psfs
+        images = _per_filter(images)
+        filt_list = _per_filter(filt_list)
+        psfs = None if psfs is None else _per_filter(psfs)
+        if len(filt_list) != len(images) or (
+                psfs is not None and len(psfs) != len(images)):
+            raise ValueError("Give one filter curve and one PSF per image.")
+
+        # Put every per-filter input in order of increasing wavelength
+        wavs = effective_wavelengths([f"{dir_path}/{x}" for x in filt_list])
+        order = np.argsort(wavs, kind='stable')
+        self.wavs = wavs[order] / 1e4
+        self.images = np.array([images[i] for i in order])
+        self.filt_list = [filt_list[i] for i in order]
+        self.psfs = None if psfs is None else [psfs[i] for i in order]
+        self.psf_oversample = _in_order(psf_oversample, order)
+        self.psf_cutoff = _in_order(psf_cutoff, order)
         self.psf_pixel_box = psf_pixel_box
+        mimical_prior = {
+            key: ({k: _in_order(v, order) for k, v in value.items()}
+                  if isinstance(value, dict) else _in_order(value, order))
+            for key, value in mimical_prior.items()}
 
         # The submodels, and the prior without them; mimical_keys names the
         # model parameter columns ('source_1:mag', ..., 'psf_pa', ...)
@@ -203,10 +255,8 @@ class Fit(Likelihood):
         self.se_clean = se_clean
         self.runtag = runtag
 
-        # Find the names and effective wavelengths of image filters
+        # The names of the image filters
         self.filter_names = [x.split('/')[-1] for x in self.filt_list]
-        self.wavs = effective_wavelengths(
-            [f"{dir_path}/{x}" for x in self.filt_list]) / 1e4
 
         # Set and run SourceExtractor if desired
         if se_clean:
@@ -278,16 +328,16 @@ class Fit(Likelihood):
         self.corrkernel = corrkernel
 
         # The image model of every filter, updated during sampling
-        psfs = None if self.psfs is None else torch.tensor(self.psfs)
-
         ellip_max = (self.check_auto_range(core_cap, core_fade_width)
                      if oversample == 'auto' else 0.8)
 
         self.image_models = ImageModel(torch.arange(self.images.shape[2]),
                                        torch.arange(self.images.shape[1]),
                                        self.submodels,
-                                       psf=psfs,
+                                       psf=self.psfs,
+                                       psf_oversample=self.psf_oversample,
                                        psf_pixel_box=self.psf_pixel_box,
+                                       psf_cutoff=self.psf_cutoff,
                                        oversample=oversample,
                                        oversample_bl=oversample_bl,
                                        oversample_radii=oversample_radii,
@@ -687,7 +737,7 @@ class Fit(Likelihood):
             self.save_plots()
 
     def catalogue_row(self):
-        """ One-row table of the 16th, 50th and 84th percentiles of the
+        """ One-row table of the 16th, 50th and 84th percentilesx of the
         sampler parameters, with the chi-square of the maximum-likelihood
         sample. """
 

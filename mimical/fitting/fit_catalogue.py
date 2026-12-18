@@ -27,18 +27,10 @@ class FitCatalogue(object):
     id_list : list
         An ID list for the fitting run. Only really used for output files.
 
-    load_images : function
-        Function taking in 'id' and returning a list of images with slices for
-        each filter.
-
-    load_filt_list : function
-        Function taking in 'id' and returning a  list of path strings to the
-        filter transmission curve files, relative to the current working
-        directory.
-
-    load_psfs : function
-        Function taking in 'id' and returning a list of PSF images with slices
-        for each filter.
+    load_images, load_filt_list, load_psfs : function
+        Functions taking in 'id' and returning the images, filter curve
+        paths and PSFs of that object, as Fit takes them (single items for
+        one filter, or lists).
 
     load_mimical_prior : function
         The user specified prior which set out the priors for the model

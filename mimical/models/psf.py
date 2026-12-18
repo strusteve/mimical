@@ -49,3 +49,44 @@ def remove_noise_floor(psf, cutoff):
     shifted = np.fft.ifftshift(psf)
     out = np.fft.fftshift(np.real(np.fft.ifft2(np.fft.fft2(shifted) * weight)))
     return out / out.sum()
+
+
+def prepare_psfs(psfs, oversample, cutoff=None, taper=10):
+    """ The PSF of each filter, ready for ImageModel: its noise floor
+    removed above cutoff (if given, see remove_noise_floor), tapered at its
+    edges (see taper_edges), normalised, and padded with zeros about its
+    centre to a shape common to all filters. Returns a float64 tensor
+    (filters, H, W), the highest frequency each PSF holds, and the largest
+    PSF half-width (image pixels).
+
+    oversample is the number of PSF pixels per image pixel (one value, or
+    one per filter); cutoff (cycles per image pixel) and taper (image
+    pixels) are given in image units for every PSF. A PSF holds
+    frequencies up to half its sampling rate (oversample / 2 cycles per
+    image pixel), or up to 1.2 x cutoff once its noise floor is removed.
+    """
+
+    n = len(psfs)
+    oversample = np.broadcast_to(oversample, (n,)).astype(float)
+    cutoff = np.broadcast_to(np.nan if cutoff is None else cutoff, (n,))
+
+    stamps, band, half_width = [], [], 0
+    for psf, m, c in zip(psfs, oversample, cutoff):
+        psf = np.asarray(psf, dtype=float)
+        if psf.shape[0] % 2 == 0 or psf.shape[1] % 2 == 0:
+            raise ValueError("PSF dimensions must be odd to ensure "
+                             "unambiguous pixel centring.")
+        if np.isfinite(c):
+            psf = remove_noise_floor(psf, c / m)
+        psf = torch.tensor(psf / psf.sum())
+        stamps.append(taper_edges(psf, round(taper * m)) if taper else psf)
+        band.append(m / 2 if not np.isfinite(c) else min(m / 2, 1.2 * c))
+        half_width = max(half_width, int(np.ceil(max(psf.shape) // 2 / m)))
+
+    # Pad every stamp about its centre to the largest height and width
+    h = max(s.shape[0] for s in stamps)
+    w = max(s.shape[1] for s in stamps)
+    stamps = [torch.nn.functional.pad(
+        s, ((w - s.shape[1]) // 2,) * 2 + ((h - s.shape[0]) // 2,) * 2)
+        for s in stamps]
+    return torch.stack(stamps), torch.tensor(band), half_width

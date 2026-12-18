@@ -30,7 +30,11 @@ one by a fraction <= 1e-6 (root-sum-square over the image) for Sersic
 profiles with r_eff 0.1-30 pixels, n 0.1-10 and ellip <= 0.8, centred
 anywhere, for any PSF sampled at or above Nyquist (tested with the worst
 such PSF). This biases each parameter by at most 1e-6 x S/N standard
-deviations, S/N being the source's total S/N. Larger sources need a larger
+deviations, S/N being the source's total S/N. The same holds for
+undersampled filters given a finer PSF (see ImageModel's psf_oversample):
+with a 4x oversampled PSF reaching 1.05 cycles per image pixel (JWST
+F090W at 0.03"), the image differs from an exact reference that sums the
+aliases directly by <= 5e-9. Larger sources need a larger
 core (cap and fade_width): their edge sits in brighter light, and the sharp rim
 of low-n profiles (at about r_eff) falls outside the core.
 """
@@ -94,18 +98,19 @@ class AutoRenderer:
         ws = (0.5 * (c - a) * w).ravel()
 
         # q from -3 dq (J0 is even), so that interpolation near q = 0 has
-        # points on both sides; the frequencies reach sqrt(2) / 2
-        q = np.arange(-3 * dq, 0.71 * r_max + 8 * dq, dq)
+        # points on both sides, up to the highest frequency of the grid
+        self.f_max = 2 ** 0.5 * (im.n_alias + 0.5)
+        q = np.arange(-3 * dq, self.f_max * r_max + 8 * dq, dq)
         self.s = torch.tensor(s, dtype=dt, device=device)
         self.sw = torch.tensor(s * ws, dtype=dt, device=device)
         self.j0_matrix = torch.tensor(
             j0(2 * np.pi * q[:, None] * s[None, :]), dtype=dt, device=device)
 
-        # Frequencies of the FFT grid and the pixel box
-        ny, nx = im.fft_shape
-        self.fy = torch.fft.fftfreq(ny, dtype=dt, device=device)[:, None]
-        self.fx = torch.fft.rfftfreq(nx, dtype=dt, device=device)[None, :]
-        self.box = torch.sinc(self.fy) * torch.sinc(self.fx)
+        # Frequencies of the FFT grid, every alias order (see
+        # ImageModel.psf_convolve). The exact transforms include the pixel
+        # box, unless the PSF already contains it
+        self.fy, self.fx = im.fy, im.fx
+        self.box = 1 if im.psf_pixel_box else im.pixel_box()
 
         # Gauss-Legendre points: per image pixel and per padding pixel
         p, height, width = im.pad, im.height, im.width
@@ -179,9 +184,9 @@ class AutoRenderer:
         return out.reshape(nf, *im.base_xgrid.shape)
 
     def core(self, model, r_inner, r_outer):
-        """ Exact Fourier transform of the core, I w, on the FFT grid
-        (pixel box included), relative to pixel [0, 0] of the padded
-        grid. """
+        """ Exact Fourier transform of the core, I w, at the frequencies
+        fy, fx (times the pixel box, see __init__), relative to pixel
+        [0, 0] of the padded grid. """
 
         ellip = model.ellip[:, None, None]
 
@@ -189,7 +194,7 @@ class AutoRenderer:
         r = r_outer[:, None] * self.s
         profile = model.radial(r) * self.taper(r, r_inner[:, None],
                                                r_outer[:, None])
-        nq = int(0.71 * float(r_outer.detach().max()) / self.dq) + 10
+        nq = int(self.f_max * float(r_outer.detach().max()) / self.dq) + 10
         if nq > len(self.j0_matrix):
             raise ValueError("The core is larger than the FFT grid allows: "
                              "an ellipticity above the ellip_max of the "
@@ -230,19 +235,37 @@ class AutoRenderer:
         x0 = (model.x_0 - im.x[0])[:, None, None]
         return torch.exp(-2j * torch.pi * (self.fy * y0 + self.fx * x0))
 
-    def spectrum(self, model):
-        """ Fourier transform (rfft2 on the FFT grid) of the model's pixel
-        integrals over the padded grid, by the method the submodel allows
-        (see the module docstring). """
+    def smooth_spectrum(self, image):
+        """ Fourier transform of the pixel integrals of a smooth image on
+        the padded grid, at the frequencies fy, fx. It has no power above
+        the pixel grid's Nyquist limit, so its higher alias orders are 0;
+        the pixel box is divided out if the PSF contains it. """
 
-        fft_shape = self.image_model.fft_shape
+        im = self.image_model
+        spectrum = torch.fft.rfft2(image, s=im.fft_shape)
+        if im.psf_pixel_box:
+            ny, nx = im.fft_shape
+            spectrum = spectrum / (
+                torch.sinc(torch.fft.fftfreq(ny, dtype=im.dt,
+                                             device=im.device))[:, None]
+                * torch.sinc(torch.fft.rfftfreq(nx, dtype=im.dt,
+                                                device=im.device)))
+        k, (ny, nx) = im.n_alias, spectrum.shape[-2:]
+        return torch.nn.functional.pad(spectrum, (k * nx, k * nx,
+                                                  k * ny, k * ny))
+
+    def spectrum(self, model):
+        """ Fourier transform of the model's pixel integrals over the
+        padded grid, at the frequencies fy, fx, by the method the submodel
+        allows (see the module docstring). """
+
         if hasattr(model, 'transform'):
             return (model.transform(self.fy, self.fx) * self.box
                     * self.shift(model))
         if not hasattr(model, 'radial'):
-            return torch.fft.rfft2(self.rest(model), s=fft_shape)
+            return self.smooth_spectrum(self.rest(model))
 
         r_inner, r_outer = self.radii(model)
         rest = self.rest(model, r_inner, r_outer)
-        return (torch.fft.rfft2(rest, s=fft_shape)
+        return (self.smooth_spectrum(rest)
                 + self.core(model, r_inner, r_outer))

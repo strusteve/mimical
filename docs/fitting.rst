@@ -6,16 +6,42 @@ Setting up a fit
 
 ``mimical.Fit(id, images, filt_list, psfs, mimical_prior, ...)`` accepts:
 
-* ``psf_pixel_box = True``: whether the PSFs include the pixel average (as
-  empirical PSFs do). Set ``False`` for point-sampled PSFs.
-* ``psf_cutoff = None``: diffraction limit D/λ per PSF in cycles per pixel;
-  PSF power above it is removed. For JWST at 0.03", ``0.945 / λ_pivot[μm]``.
+* ``psf_pixel_box = True``: whether the PSFs include the average over an
+  image pixel (as empirical PSFs do, at any sampling). Set ``False`` for
+  simulated PSFs.
+* ``psf_cutoff = None``: diffraction limit D/λ per PSF in cycles per image
+  pixel; PSF power above it is removed. For JWST at 0.03",
+  ``0.945 / λ_pivot[μm]``.
+* ``psf_oversample = 1``: PSF pixels per image pixel, one value or one per
+  filter (see below).
 * ``se_clean = False``: let SourceExtractor clean contaminants (needs
   ``sex``).
 * ``se_maxdist = 10``: distance beyond which the closest detected source is
   treated as a contaminant.
 * ``dilute = True``, ``dilute_radius = 3``: dilate the contamination map with
   a circular minimum filter.
+
+Undersampled filters
+--------------------
+
+A PSF holding frequencies above the image's Nyquist limit (``psf_cutoff``
+above 0.5, e.g. JWST's short-wavelength filters at 0.03") is undersampled
+at the image's pixel scale: the image receives those frequencies as aliases,
+which a PSF at that scale cannot describe. Give such filters a finer PSF,
+sampled at or above Nyquist (e.g. 4 times finer, ``psf_oversample=4``),
+and their ``psf_cutoff``. Mimical then renders the model at every frequency
+the PSF passes and folds the aliases onto the image's frequencies, as
+sampling does. Filters may mix native and oversampled PSFs (all filters
+are then rendered at every alias the most undersampled one needs). This
+needs ``oversample='auto'``. With a 4x oversampled F090W-like PSF, the
+image is accurate to ε ≤ 5e-9, against 0.1-0.45 for compact sources with a
+PSF at the image's pixel scale.
+
+.. code-block:: python
+
+    fit = mimical.Fit(id, [f090w, f444w], filt_list, [psf_f090w_x4, psf_f444w],
+                      mimical_prior, psf_oversample=[4, 1],
+                      psf_cutoff=[0.945 / 0.902, 0.945 / 4.402])
 
 Running
 -------

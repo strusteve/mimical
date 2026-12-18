@@ -101,7 +101,10 @@ class PriorHandler(object):
         self.periodic = [i_theta for _, i_theta in self.angle_pairs]
 
         if np.any(np.diff(self.wavs) <= 0):
-            raise ValueError("Wavelengths must be strictly increasing.")
+            order = ", ".join(f"{name} ({wav:.2f} um)" for name, wav
+                              in zip(self.filter_names, self.wavs))
+            raise ValueError("Filters must be in order of increasing "
+                             f"effective wavelength; got {order}.")
 
     def validate_priors(self):
         """ Check that every fitted parameter uses a Mimical prior. """
@@ -147,6 +150,10 @@ class PriorHandler(object):
                 raise Exception("Invalid prior syntax")
 
             for label, p in elements:
+
+                # A 1D array holds one value per filter, as a list does
+                if isinstance(p, np.ndarray) and p.ndim == 1:
+                    p = list(p)
 
                 # Same prior or fixed value for every filter
                 if callable(p):
